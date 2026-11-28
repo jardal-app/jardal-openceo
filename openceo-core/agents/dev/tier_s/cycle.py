@@ -37,6 +37,7 @@ from agents.dev.builder_contract import (
 from agents.dev.production_deploy import normalize_deploy, run_production_step
 from agents.dev.routing import resolve_coding_tool
 from agents.dev.tier_s_contract import (
+    PlanObservation,
     parse_plan_observations,
     parse_plan_responses,
     plan_response_gaps,
@@ -367,6 +368,23 @@ def _plan_response_retry_prompt(
         f"PLAN_RESPONSE.md is incomplete: answer each of {list(missing)} "
         f"exactly once (ACEPTADA/RECHAZADA/DIFERIDA), then emit {signal}.",
         repo, "en")
+
+
+_UNANSWERED = "SIN_RESPUESTA"
+_UNANSWERED_LINE = re.compile(rf"(?m)^O\d+:\s*{_UNANSWERED}\b")
+
+
+def _forward_unanswered(
+        repo: Path, observations: Sequence[PlanObservation]) -> None:
+    path = _tier_dir(repo) / "PLAN_RESPONSE.md"
+    try:
+        current = path.read_text(encoding="utf-8", errors="replace").rstrip()
+    except OSError:
+        current = ""
+    lines = [f"O{obs.id}: {_UNANSWERED} — [{obs.severity}] {obs.anchor} — "
+             f"{obs.problem} → {obs.suggestion}" for obs in observations]
+    path.write_text("\n".join([current, *lines] if current else lines) + "\n",
+                    encoding="utf-8")
 
 
 def _handoff_fix_prompt(signal: str, repo: Path) -> str:
@@ -740,7 +758,8 @@ class TierSCycle:
         if plan is None:  # parked inside (OBJECTIVE_NEEDED / invalid / crash)
             run = await self._run_waited(ctx)
             return run
-        # Non-blocking by design (§6.4): gaps become SIN_RESPUESTA telemetry.
+        # Non-blocking by design (§6.4): unanswered observations reach the
+        # builder as SIN_RESPUESTA lines in PLAN_RESPONSE.md.
         await self._plan_review(ctx, plan)
         built = await self._build(ctx, plan)
         if ctx.converted:  # F6: size brake converted the ticket
@@ -1242,7 +1261,11 @@ class TierSCycle:
 
     async def _plan_review(self, ctx: _Ctx, plan: Plan) -> None:
         ctx.brake_phase = "plan_review"
-        plan_path = _tier_dir(ctx.repo) / "PLAN.md"
+        tier_dir = _tier_dir(ctx.repo)
+        plan_path = tier_dir / "PLAN.md"
+        # .openceo/ outlives runs: never read a past ticket's review or answers.
+        for name in ("PLAN_REVIEW.md", "PLAN_RESPONSE.md"):
+            (tier_dir / name).unlink(missing_ok=True)
         timeout_s = int(ctx.timeouts.get("plan_review", 15)) * 60
         review = await self._exec.run(
             "plan_reviewer", self._plan_review_prompt(ctx, plan),
@@ -1256,23 +1279,10 @@ class TierSCycle:
         missing: list[int] = []
         # Nothing to answer: no planner session just to emit a signal.
         if verified:
-            response = await self._exec.run(
-                "planner", self._plan_response_prompt(ctx, verified),
-                ctx.repo, timeout_s)
-            self._record_session(ctx, "planner", "planner", response)
-            responses = parse_plan_responses(
-                self._read_artifact(ctx, "PLAN_RESPONSE.md")) if response.returncode == 0 else {}
-            missing, _dup = plan_response_gaps(verified, responses)
-        if missing:
-            retry = await self._exec.run(
-                "planner",
-                _plan_response_retry_prompt(
-                    missing, SIGNALS["plan_responded"], ctx.repo),
-                ctx.repo, timeout_s)
-            self._record_session(ctx, "planner", "planner", retry)
-            responses = parse_plan_responses(
-                self._read_artifact(ctx, "PLAN_RESPONSE.md")) if retry.returncode == 0 else {}
-            missing, _dup = plan_response_gaps(verified, responses)
+            responses, missing = await self._plan_responses(ctx, verified)
+            if missing:
+                _forward_unanswered(
+                    ctx.repo, [obs for obs in verified if obs.id in missing])
         accepted = sum(1 for obs in verified
                        if responses.get(obs.id, [""])[0] == "ACEPTADA")
         rejected = sum(1 for obs in verified
@@ -1289,6 +1299,34 @@ class TierSCycle:
             "metrics": ctx.metrics,
             "updated_at": _utcnow_iso(),
         })
+
+    async def _plan_responses(
+        self, ctx: _Ctx, verified: list[PlanObservation],
+    ) -> tuple[dict[int, list[str]], list[int]]:
+        # The planner answers on its own budget, not the plan reviewer's.
+        timeout_s = int(ctx.timeouts.get("planner", 20)) * 60
+        prompt = self._plan_response_prompt(ctx, verified)
+        responses: dict[int, list[str]] = {}
+        missing: list[int] = []
+        for _attempt in range(2):
+            result = await self._exec.run(
+                "planner", prompt, ctx.repo, timeout_s)
+            self._record_session(ctx, "planner", "planner", result)
+            responses = parse_plan_responses(
+                self._read_artifact(ctx, "PLAN_RESPONSE.md"))
+            missing, _dup = plan_response_gaps(verified, responses)
+            if result.returncode != 0:
+                logger.warning(
+                    "tier-s %s: plan response failed (exit %s): %s",
+                    ctx.ref, result.returncode, result.output_tail[-300:])
+                # Not relaunched: our timeout restarts from zero
+                # (TASK-2026-00443) and a provider limit fails again at once.
+                break
+            if not missing:
+                break
+            prompt = _plan_response_retry_prompt(
+                missing, SIGNALS["plan_responded"], ctx.repo)
+        return responses, missing
 
     # -- build (§6.5–§6.6) ----------------------------------------------------
 
@@ -3097,6 +3135,11 @@ class TierSCycle:
         body = (
             "Read-only review of .openceo/PLAN.md (pointers, no pasted diffs).\n"
             f"Ticket goal: {plan.goal}\nPlanned files: {files}\n"
+            "Check that the plan leaves the builder no open architecture or "
+            "contract decision (visual composition stays with the builder), "
+            "says how each acceptance criterion is verified, edge cases "
+            "included, and cites only functions, signatures and contracts "
+            "that exist in the code as written.\n"
             "Write .openceo/PLAN_REVIEW.md with numbered observations "
             "(O<n> [CRITICAL|WARN] <PLAN.md|repo-path>:<line> — <problem> → "
             "<suggestion>, each with a literal `>` quote), or `No findings.`.\n"
@@ -3132,10 +3175,19 @@ class TierSCycle:
             knowledge_prompt = proposal_prompt_for(
                 str((ctx.ticket or {}).get("task_id") or ""),
                 project_prefix=str(ctx.knowledge_prefix)) + "\n"
+        unanswered = ""
+        if _UNANSWERED_LINE.search(
+                TierSCycle._read_artifact(ctx, "PLAN_RESPONSE.md")):
+            unanswered = (
+                f"PLAN_RESPONSE.md lines marked {_UNANSWERED} are plan-review "
+                "observations the planner never answered: apply each one "
+                "that is correct and inside the ticket scope, and list the "
+                "ones you apply under Deviations from plan in HANDOFF.md.\n")
         body = (
             f"Implement ticket {ctx.ref} from .openceo/PLAN.md + "
             ".openceo/PLAN_RESPONSE.md.\n"
             f"Goal: {plan.goal}\nFiles:\n{files}\nSteps:\n{steps}\n"
+            f"{unanswered}"
             f"{handoff_prompt(ctx.ticket)}"
             "Do NOT commit, push, rebase, stash, or change branches: leave your "
             "work uncommitted; the orchestrator integrates it.\n"
