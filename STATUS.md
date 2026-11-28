@@ -2,6 +2,19 @@
 
 Resumen operativo corto del estado real del repo.
 
+## 2026-11-28 — Las observaciones del revisor de plan ya no se pierden (TASK-2026-01019)
+
+- Orden del Owner, tras evaluar el plugin EGM (google/elephant-goldfish-model): «si corrige eso que dices para mejorarlo y pushea rama limpia y reinicia para que este mplementado».
+- **EGM descartado como plugin:** exige un humano entre plan y build, repite el plan-review y las rondas que Tier S ya tiene pero con revisores del mismo modelo y síntesis por LLM, y su instalación para Muse (`--scope user`) entraría en todas las sesiones `musej` (builder y mecánico). Solo se adoptan, como código propio, criterios de readiness para el revisor de plan.
+- **Causa (tier_s_runs, 92 runs del 4-oct al 12-nov):** 17 de las 30 observaciones verificadas (57%) nunca llegaron al builder. La sesión del planner que debía responderlas falló (exit 1 en 5–34 s con 0 tokens, firma del límite de uso de claudej, o timeout a los 900 s) y §6.4 las dejaba solo como telemetría. Esa respuesta corría con el presupuesto del revisor (15 min) y no con el del planner (40 min): 3 de 8 intentos de noviembre murieron justo a los 900 s editando PLAN.md, y las respuestas buenas tardan hasta ~12 min. El error se descartaba sin registro.
+- **Fix:**
+  - Las observaciones verificadas sin respuesta pasan a `PLAN_RESPONSE.md` como `O<n>: SIN_RESPUESTA`; el builder aplica las correctas dentro del alcance y las lista en «Deviations from plan».
+  - El planner responde con su propio presupuesto. Solo una respuesta incompleta se reintenta; una sesión fallida queda en el log y no se relanza (00443).
+  - El paso borra la revisión y las respuestas del run anterior (`.openceo/` sobrevive entre runs).
+  - El revisor de plan comprueba decisiones abiertas para el builder, cómo se verifica cada criterio (con casos borde) y que existan los símbolos citados.
+- **Verificación:** 11 tests propios con 10/10 mutaciones detectadas; checks obligatorios (71) y suites vecinas de Tier S (891) en verde; sus 5 warnings son idénticos en `main` limpio.
+- **Hallazgos sin tocar:** 57 de los 64 runs reemplazados murieron en planificación (no investigado aquí); `verify_plan_anchor` abre `PLAN.md` sin cerrarlo (ResourceWarning con `-W error`).
+
 ## 2026-11-27 — Mongo con auth obligatoria y modo host sin Docker de producción ni secretos (TASK-2026-00985)
 
 - Orden del Owner, tras evaluar Docker Sandboxes (inviable aquí: el vServer no expone KVM): «si corrigelo y dejalo listo y pusheado y limpio y resetado todo revisa que no se bloquee el trabajo luego de tu reinicio».
