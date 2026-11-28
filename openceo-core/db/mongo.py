@@ -1160,6 +1160,24 @@ class MongoRepository:
         rows = self.tasks.find(query).limit(limit)
         return [self._clean(row) async for row in rows]
 
+    async def list_tasks_with_pending_status(self, project: str, limit: int = 200) -> list[dict[str, Any]]:
+        """Tickets del proyecto con un push de estado diferido (TASK-2026-01018).
+
+        Solo `pending_status` real bajo cualquier espejo (canonico o legado):
+        es la cascada por evento la que los reintenta al empujarse un cierre,
+        no un barrido. Acotada por `limit`, como la de arranque.
+        """
+        query: dict[str, Any] = {
+            "project": project,
+            "$or": [
+                {"params._mirrors.business.pending_status": {"$exists": True, "$nin": [None, ""]}},
+                {"params._mirrors.erpnext.pending_status": {"$exists": True, "$nin": [None, ""]}},
+            ],
+            **mirror_exclusion_filter(),
+        }
+        rows = self.tasks.find(query).limit(max(1, int(limit)))
+        return [self._clean(row) async for row in rows]
+
     async def list_tasks_pending_visibility(self, limit: int = 200) -> list[dict[str, Any]]:
         """Tickets con visibilidad derivada pendiente (00146 + 00147).
 

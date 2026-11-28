@@ -345,3 +345,134 @@ def test_group_rollup_compares_plans_and_does_not_rewrite_from_actual_dates():
             assert await service._rollup_single(adapter, ROW["businessReference"]) == (False, None)
         adapter.update_group_rollup.assert_not_awaited()
     asyncio.run(run())
+
+
+def _cascade_task(task_id, name, status, project="contract-test", pending=None, pushed=None):
+    mirror = {"provider": "jardal_erp", "name": name}
+    if pending is not None:
+        mirror["pending_status"] = pending
+    if pushed is not None:
+        mirror["status_pushed"] = pushed
+    return {"task_id": task_id, "status": status, "project": project,
+            "qa_review_required": False, "params": {"_mirrors": {"business": mirror}}}
+
+
+class _CascadeRepo:
+    def __init__(self, tasks):
+        self._tasks = {task["task_id"]: copy.deepcopy(task) for task in tasks}
+        self.list_calls = []
+
+    async def get_task(self, task_id):
+        task = self._tasks.get(task_id)
+        return copy.deepcopy(task) if task is not None else None
+
+    async def patch_task(self, task_id, updates):
+        task = self._tasks.setdefault(task_id, {"task_id": task_id})
+        for key, value in (updates or {}).items():
+            task[key] = copy.deepcopy(value)
+        return copy.deepcopy(task)
+
+    async def list_tasks_with_pending_status(self, project, limit=200):
+        self.list_calls.append(project)
+        found = []
+        for task in self._tasks.values():
+            if task.get("project") != project:
+                continue
+            mirrors = (task.get("params") or {}).get("_mirrors") or {}
+            for key in ("business", "erpnext"):
+                if str(((mirrors.get(key) or {}).get("pending_status")) or "").strip():
+                    found.append(copy.deepcopy(task))
+                    break
+        return found[:limit]
+
+
+class _CascadeAdapter:
+    provider = "jardal_erp"
+    is_enabled = True
+
+    def __init__(self, business, child_name, parent_name):
+        self.business = business
+        self._child = child_name
+        self._parent = parent_name
+        self.puts = []
+
+    async def update_status(self, name, opencero_status, task=None, work_dates=None):
+        self.puts.append((name, opencero_status))
+        if name == self._parent and self.business.get(self._child) != "Completed":
+            raise BusinessDependencyBlockedError("Jardal ERP: DEPENDENCY_OPEN")
+        target = {"completed": "Completed", "in_progress": "Working"}.get(str(opencero_status or "").lower())
+        if target is None:
+            return None
+        self.business[name] = target
+        return {"ticket": {"status": target}}
+
+
+def _cascade_service(repo, adapter):
+    service = TaskService.__new__(TaskService)
+    service._business = adapter
+    service._settings = SimpleNamespace(JARDAL_ERP_SITE_TIMEZONE="UTC")
+    service._repo = repo
+    service._jardal_erp_queue = asyncio.Queue()
+    service._enqueue_visibility = lambda *args: None
+    return service
+
+
+async def _drain_push_queue(service, limit=10):
+    for _ in range(limit):
+        if service._jardal_erp_queue.empty():
+            break
+        await service._push_status(await service._jardal_erp_queue.get())
+
+
+def test_completed_push_cascades_to_deferred_parent_without_restart():
+    async def run():
+        child_name, parent_name = "TASK-2026-00001", "TASK-2026-00002"
+        business = {child_name: "Working", parent_name: "Working"}
+        repo = _CascadeRepo([_cascade_task("child", child_name, "completed"),
+                             _cascade_task("parent", parent_name, "completed")])
+        service = _cascade_service(repo, _CascadeAdapter(business, child_name, parent_name))
+        service._jardal_erp_queue.put_nowait({"task_id": "parent", "name": parent_name, "status": "completed"})
+        service._jardal_erp_queue.put_nowait({"task_id": "child", "name": child_name, "status": "completed"})
+        await _drain_push_queue(service)
+        assert business == {child_name: "Completed", parent_name: "Completed"}
+        assert service._business.puts.count((parent_name, "completed")) == 2
+        mirror = (await repo.get_task("parent"))["params"]["_mirrors"]["business"]
+        assert mirror["status_pushed"] == "completed" and not mirror.get("pending_status")
+    asyncio.run(run())
+
+
+def test_non_completed_push_does_not_scan_deferred():
+    async def run():
+        child_name, parent_name = "TASK-2026-00001", "TASK-2026-00002"
+        repo = _CascadeRepo([_cascade_task("child", child_name, "in_progress"),
+                             _cascade_task("parent", parent_name, "completed", pending="completed")])
+        service = _cascade_service(repo, _CascadeAdapter({child_name: "Open"}, child_name, parent_name))
+        await service._push_status({"task_id": "child", "name": child_name, "status": "in_progress"})
+        assert repo.list_calls == []
+        assert service._jardal_erp_queue.empty()
+    asyncio.run(run())
+
+
+def test_cascade_clears_unpushable_pending_without_http():
+    async def run():
+        child_name, parent_name = "TASK-2026-00001", "TASK-2026-00002"
+        repo = _CascadeRepo([_cascade_task("child", child_name, "completed"),
+                             _cascade_task("parent", parent_name, "failed", pending="completed")])
+        adapter = _CascadeAdapter({child_name: "Working"}, child_name, parent_name)
+        service = _cascade_service(repo, adapter)
+        await service._push_status({"task_id": "child", "name": child_name, "status": "completed"})
+        assert adapter.puts == [(child_name, "completed")]
+        assert service._jardal_erp_queue.empty()
+        mirror = (await repo.get_task("parent"))["params"]["_mirrors"]["business"]
+        assert not mirror.get("pending_status")
+    asyncio.run(run())
+
+
+def test_cascade_skips_gracefully_without_project_or_repo_method():
+    async def run():
+        service = TaskService.__new__(TaskService)
+        service._repo = SimpleNamespace()
+        service._jardal_erp_queue = asyncio.Queue()
+        assert await service._retry_deferred_after_push({"task_id": "x"}) == 0
+        assert await service._retry_deferred_after_push({"task_id": "x", "project": "p"}) == 0
+    asyncio.run(run())

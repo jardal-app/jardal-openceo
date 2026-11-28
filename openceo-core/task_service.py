@@ -1100,6 +1100,8 @@ class TaskService:
                 return
             else:
                 await self._record_status_outcome(item, pushed=True)
+                if str(item.get("status") or "") == TaskStatus.COMPLETED.value:
+                    await self._retry_deferred_after_push(task)
                 push_type = self._push_event_type(item.get("status"), task)
                 if push_type is not None:
                     await self._publish_execution_event(push_type, task)
@@ -1110,6 +1112,76 @@ class TaskService:
                     f"push:{item.get('status')}",
                 )
                 return
+
+    async def _requeue_pending_item(self, task: dict[str, Any]) -> bool:
+        """Re-encola UN ticket con push diferido, con su estado actual.
+
+        Semantica compartida con la reconciliacion de arranque: si el
+        estado actual ya no se empuja al negocio, se limpia el pendiente
+        sin HTTP. Nunca lanza por un candidato roto.
+        """
+        queue = getattr(self, "_jardal_erp_queue", None)
+        if queue is None or not isinstance(task, dict):
+            return False
+        try:
+            params = self._task_params(task)
+            mirror = business_mirror(params.get("_mirrors"))
+            if not isinstance(mirror, dict):
+                return False
+            name = str(mirror.get("name") or "").strip()
+            if not name:
+                return False
+            status = str(task.get("status") or "")
+            pending_flag = str(mirror.get("pending_status") or "").strip()
+            pushed = str(mirror.get("status_pushed") or "")
+            if not (pending_flag or status != pushed):
+                return False
+            item = {"task_id": task.get("task_id"), "name": name, "status": status}
+            if resolve_jardal_erp_status(task) is None:
+                await self._record_status_outcome(item, pushed=True)
+                return True
+            queue.put_nowait(item)
+            return True
+        except Exception:
+            logger.warning(
+                "Re-encolado diferido omitido para %s", task.get("task_id"),
+                exc_info=True,
+            )
+            return False
+
+    async def _retry_deferred_after_push(self, task: dict[str, Any] | None) -> int:
+        """Cascada por evento: tras un cierre empujado, reintenta los diferidos.
+
+        (TASK-2026-01018) Un padre diferido con 417 solo entra cuando sus
+        hijos/requisitos cierran en el negocio; cada cierre empujado es el
+        evento que lo reintenta, sin esperar al proximo arranque y sin
+        polling. Acotado al proyecto del cierre. Termina porque cada exito
+        limpia al menos un pendiente y los reintentos solo nacen de exitos.
+        Nunca lanza.
+        """
+        if not isinstance(task, dict):
+            return 0
+        project = str(task.get("project") or "").strip()
+        if not project:
+            return 0
+        repo = getattr(self, "_repo", None)
+        list_pending = getattr(repo, "list_tasks_with_pending_status", None)
+        if list_pending is None:
+            return 0
+        try:
+            pending = await list_pending(project, 200)
+        except Exception:
+            logger.warning(
+                "Cascada diferida: listado %s omitido", project, exc_info=True)
+            return 0
+        retried = 0
+        for candidate in pending or []:
+            if await self._requeue_pending_item(candidate):
+                retried += 1
+        if retried:
+            logger.info(
+                "Cascada diferida %s: %d reintento(s)", project, retried)
+        return retried
 
     def _work_dates_for_push(
         self, openceo_status: Any, task: dict[str, Any] | None
@@ -3189,7 +3261,6 @@ class TaskService:
             return 0
 
         pending = await self._repo.list_tasks_needing_jardal_erp_sync(limit=200)
-        queue = getattr(self, "_jardal_erp_queue", None)
         repaired = 0
         if pending:
             logger.info("Startup reconcile Jardal ERP: %d tickets con enlace roto", len(pending))
@@ -3208,21 +3279,7 @@ class TaskService:
                         continue
 
                     # El ticket existe pero una transicion no se pudo empujar.
-                    status = str(task.get("status") or "")
-                    pending_status = str(mirror.get("pending_status") or "").strip()
-                    pushed = str(mirror.get("status_pushed") or "")
-                    if queue is not None and (pending_status or status != pushed):
-                        item = {
-                            "task_id": task.get("task_id"),
-                            "name": mirror["name"],
-                            "status": status,
-                        }
-                        if resolve_jardal_erp_status(task) is None:
-                            # Ya no hay nada que empujar (p. ej. espera operativa sin
-                            # accion humana): se limpia el pendiente sin HTTP.
-                            await self._record_status_outcome(item, pushed=True)
-                        else:
-                            queue.put_nowait(item)
+                    if await self._requeue_pending_item(task):
                         repaired += 1
                 except Exception:
                     logger.warning(
