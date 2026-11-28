@@ -1087,6 +1087,8 @@ class TaskService:
                     item["status"],
                     exc,
                 )
+                if await self._step_open_through_working(adapter, item, task):
+                    return
                 await self._record_status_outcome(item, pushed=False)
                 return
             except BusinessVersionConflict:
@@ -1096,22 +1098,81 @@ class TaskService:
                 logger.exception(
                     "Jardal ERP rechazo la transicion %s -> %s", item["name"], item["status"]
                 )
+                if await self._step_open_through_working(adapter, item, task):
+                    return
                 await self._record_status_outcome(item, pushed=False)
                 return
             else:
-                await self._record_status_outcome(item, pushed=True)
-                if str(item.get("status") or "") == TaskStatus.COMPLETED.value:
-                    await self._retry_deferred_after_push(task)
-                push_type = self._push_event_type(item.get("status"), task)
-                if push_type is not None:
-                    await self._publish_execution_event(push_type, task)
-                await self._publish_work_interval(task)
-                self._enqueue_visibility(
-                    str(item.get("task_id") or "") or None,
-                    str(item.get("name") or ""),
-                    f"push:{item.get('status')}",
-                )
+                await self._record_push_success(item, task)
                 return
+
+    async def _record_push_success(
+        self, item: dict[str, Any], task: dict[str, Any] | None
+    ) -> None:
+        """Epilogo comun de un push aplicado (camino directo o con paso)."""
+        await self._record_status_outcome(item, pushed=True)
+        if str(item.get("status") or "") == TaskStatus.COMPLETED.value:
+            await self._retry_deferred_after_push(task)
+        push_type = self._push_event_type(item.get("status"), task)
+        if push_type is not None:
+            await self._publish_execution_event(push_type, task)
+        await self._publish_work_interval(task)
+        self._enqueue_visibility(
+            str(item.get("task_id") or "") or None,
+            str(item.get("name") or ""),
+            f"push:{item.get('status')}",
+        )
+
+    async def _step_open_through_working(
+        self, adapter: Any, item: dict[str, Any], task: dict[str, Any] | None
+    ) -> bool:
+        """Reintento por Open->Completed: pisa Working y repite el push una vez.
+
+        (TASK-2026-01018) El negocio rechaza completar desde Open (las
+        carcasas nunca pasan por Working; una reapertura de desk deja igual):
+        el rechazo llega como 417 o como transicion invalida segun el cuerpo,
+        asi que ante cualquiera de los dos se relee el negocio y, solo si
+        sigue en Open, se avanza a Working y se repite el push original una
+        unica vez. Cualquier fallo intermedio devuelve False y el llamador
+        deja el pendiente como hasta ahora. Nunca lanza.
+        """
+        if str(item.get("status") or "") != TaskStatus.COMPLETED.value:
+            return False
+        resolve = getattr(adapter, "resolve_task", None)
+        transition = getattr(adapter, "transition_status", None)
+        update = getattr(adapter, "update_status", None)
+        if resolve is None or transition is None or update is None:
+            return False
+        name = str(item.get("name") or "")
+        try:
+            biz = await resolve(name)
+        except Exception:
+            logger.warning(
+                "Paso intermedio omitido para %s: no se pudo releer", name,
+                exc_info=True,
+            )
+            return False
+        if not isinstance(biz, dict) or str(biz.get("status") or "") != "Open":
+            return False
+        try:
+            await transition(
+                name, "Working",
+                reason="Paso intermedio automatico: el negocio exige Working "
+                       "antes de Completed (TASK-2026-01018)",
+                work_dates=self._work_dates_for_push("in_progress", task),
+            )
+            await update(
+                name, item.get("status"), task=task,
+                work_dates=self._work_dates_for_push(item.get("status"), task),
+            )
+        except Exception:
+            logger.warning(
+                "Paso intermedio fallo para %s: queda pendiente", name,
+                exc_info=True,
+            )
+            return False
+        await self._record_push_success(item, task)
+        return True
 
     async def _requeue_pending_item(self, task: dict[str, Any]) -> bool:
         """Re-encola UN ticket con push diferido, con su estado actual.

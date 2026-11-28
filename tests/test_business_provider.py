@@ -390,21 +390,40 @@ class _CascadeAdapter:
     provider = "jardal_erp"
     is_enabled = True
 
-    def __init__(self, business, child_name, parent_name):
+    def __init__(self, business, child_name=None, parent_name=None):
         self.business = business
         self._child = child_name
         self._parent = parent_name
         self.puts = []
+        self.transitions = []
+
+    async def resolve_task(self, name):
+        return {"name": name, "status": self.business.get(name, "Open"), "version": 1}
+
+    async def transition_status(self, name, to_status, **kwargs):
+        self.transitions.append((name, to_status))
+        if self.business.get(name, "Open") == "Open" and to_status == "Completed":
+            raise BusinessValidationError("Jardal ERP: INVALID_TRANSITION", status_code=422)
+        self.business[name] = to_status
+        return {"ok": True, "ticket": {"status": to_status}}
 
     async def update_status(self, name, opencero_status, task=None, work_dates=None):
         self.puts.append((name, opencero_status))
+        status = str(opencero_status or "").lower()
+        if status == "completed" and self.business.get(name, "Open") == "Open":
+            raise BusinessDependencyBlockedError("Jardal ERP: DEPENDENCY_OPEN")
         if name == self._parent and self.business.get(self._child) != "Completed":
             raise BusinessDependencyBlockedError("Jardal ERP: DEPENDENCY_OPEN")
-        target = {"completed": "Completed", "in_progress": "Working"}.get(str(opencero_status or "").lower())
+        target = {"completed": "Completed", "in_progress": "Working"}.get(status)
         if target is None:
             return None
         self.business[name] = target
         return {"ticket": {"status": target}}
+
+
+class _BlindAdapter(_CascadeAdapter):
+    async def resolve_task(self, name):
+        raise BusinessValidationError("relectura imposible", status_code=500)
 
 
 def _cascade_service(repo, adapter):
@@ -475,4 +494,48 @@ def test_cascade_skips_gracefully_without_project_or_repo_method():
         service._jardal_erp_queue = asyncio.Queue()
         assert await service._retry_deferred_after_push({"task_id": "x"}) == 0
         assert await service._retry_deferred_after_push({"task_id": "x", "project": "p"}) == 0
+    asyncio.run(run())
+
+
+def test_completed_push_steps_through_working_when_business_open():
+    async def run():
+        name = "TASK-2026-00001"
+        business = {name: "Open"}
+        adapter = _CascadeAdapter(business)
+        repo = _CascadeRepo([_cascade_task("leaf", name, "completed", pushed="queued")])
+        service = _cascade_service(repo, adapter)
+        await service._push_status({"task_id": "leaf", "name": name, "status": "completed"})
+        assert business[name] == "Completed"
+        assert adapter.transitions == [(name, "Working")]
+        assert adapter.puts.count((name, "completed")) == 2
+        mirror = (await repo.get_task("leaf"))["params"]["_mirrors"]["business"]
+        assert mirror["status_pushed"] == "completed" and not mirror.get("pending_status")
+    asyncio.run(run())
+
+
+def test_step_through_skipped_when_business_already_working():
+    async def run():
+        child_name, parent_name = "TASK-2026-00001", "TASK-2026-00002"
+        business = {child_name: "Working", parent_name: "Working"}
+        adapter = _CascadeAdapter(business, child_name, parent_name)
+        repo = _CascadeRepo([_cascade_task("parent", parent_name, "completed")])
+        service = _cascade_service(repo, adapter)
+        await service._push_status({"task_id": "parent", "name": parent_name, "status": "completed"})
+        assert adapter.transitions == []
+        assert adapter.puts == [(parent_name, "completed")]
+        mirror = (await repo.get_task("parent"))["params"]["_mirrors"]["business"]
+        assert mirror["pending_status"] == "completed"
+    asyncio.run(run())
+
+
+def test_step_resolve_failure_falls_back_to_pending():
+    async def run():
+        name = "TASK-2026-00001"
+        adapter = _BlindAdapter({name: "Open"})
+        repo = _CascadeRepo([_cascade_task("leaf", name, "completed")])
+        service = _cascade_service(repo, adapter)
+        await service._push_status({"task_id": "leaf", "name": name, "status": "completed"})
+        assert adapter.transitions == []
+        mirror = (await repo.get_task("leaf"))["params"]["_mirrors"]["business"]
+        assert mirror["pending_status"] == "completed"
     asyncio.run(run())
