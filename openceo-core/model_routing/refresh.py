@@ -525,11 +525,15 @@ def source_staleness(
     for provider in sorted(set(seen) | set(SOURCE_TTLS)):
         deployments = seen.get(provider, [])
         verified = sum(1 for deployment in deployments if deployment.free_verified)
-        observed = [deployment.observed_at for deployment in deployments
-                    if deployment.observed_at is not None]
+        observed = []
+        for deployment in deployments:
+            seen_at = deployment.observed_at
+            if seen_at is None:
+                continue
+            if seen_at.tzinfo is None:
+                seen_at = seen_at.replace(tzinfo=timezone.utc)
+            observed.append(seen_at)
         newest = max(observed) if observed else None
-        if newest is not None and newest.tzinfo is None:
-            newest = newest.replace(tzinfo=timezone.utc)
         ttl = SOURCE_TTLS.get(provider)
         fresh = newest is not None and ttl is not None and current - newest <= ttl
         report.append(SourceStaleness(
