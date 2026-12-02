@@ -41,6 +41,32 @@ rebuilds quality, attaches it to the catalog, then publishes both.
 Refuses to mix AA index majors (fail-closed, previous kept). One dead
 benchmark source degrades to the surviving one; both dead aborts.
 
+## AA index major moves: human-gated re-baseline
+
+Scores from different AA index majors are never compared numerically
+(`benchmarks.assert_same_aa_major`; the committed contract is
+fail-closed, not auto-migration). When Artificial Analysis ships a new
+major (v5 on 2026-10-27, first seen as `4.3 vs 5.0`), Cron A fails
+every night with `AA major moved; keeping previous` until a human
+re-baselines. The recovery uses designed behavior (Known limits:
+a missing `rankings.json` restarts benchmark provenance from the
+incoming refresh; every publication already snapshots history, so the
+old baseline stays in `history/`):
+
+1. Back up and quarantine the live rankings (data, not code):
+   `cp ~/.config/free-router/rankings.json /tmp/rankings-aaOLD-backup.json`
+   then move the live file aside (e.g. into `history/` with a
+   `rankings-quarantined-aaOLD-<date>.json` name).
+2. Run once on the host with the router keys:
+   `./.venv/bin/python openceo-core/model_routing/cli.py update
+   --benchmarks` (from the main checkout), or wait for the next
+   `15 2 * * *` Cron A run.
+3. Confirm in `~/.local/state/free-router/updater.log`: one
+   `update --benchmarks OK` line, and `free-router models --profile
+   free-general --top 3` serves the fresh order. Never compare
+   quality scores across the major break; the provenance
+   (`aa_index_version`) marks which baseline each snapshot used.
+
 ## Frozen snapshots and top-3
 
 Consumers (TASK-2026-00293+) load `rankings.json` once per round and

@@ -481,7 +481,10 @@ def update_benchmarks(
         try:
             router_benchmarks.assert_same_aa_major(previous_version, aa.index_version)
         except ValueError as exc:
-            raise RefreshError(f"AA major moved; keeping previous: {exc}") from exc
+            raise RefreshError(
+                f"AA major moved; keeping previous: {exc} (re-baseline: "
+                f"quarantine {RANKINGS_FILENAME}, next run restarts "
+                f"provenance; see docs/model_routing/REFRESH.md)") from exc
     observed = _utc_now().isoformat()
     qualities, _unresolved = router_benchmarks.build_quality(
         aliases, observed, aa=aa, arena=arena)

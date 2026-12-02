@@ -1161,6 +1161,90 @@ def test_update_benchmarks_aa_major_move_fails_closed(isolated_home, tmp_path):
     assert (config / "catalog.json").read_bytes() == before
 
 
+def test_update_benchmarks_aa_major_move_points_to_rebaseline(isolated_home, tmp_path):
+    config, _state = _provider_config(tmp_path)
+    _seed_catalog(config)
+    catalog = load_catalog_doc(config / "catalog.json")
+    router_ranking.publish_rankings(
+        router_ranking.build_rankings(
+            catalog, catalog_snapshot="catalog-1", catalog_sha256="00",
+            aa_index_version=4.3),
+        config)
+    get = _benchmark_routes(
+        [_aa_payload(_aa_model("alpha", intelligence=90), version=5.0)],
+        splits=_splits_payload(("agent", "train")),
+        rows=_rows_payload({"model": "Alpha", "score": 1.0}))
+    with pytest.raises(router_refresh.RefreshError) as caught:
+        router_refresh.update_benchmarks(
+            config, get=get, secrets=_secrets(), aliases=_tiny_aliases())
+    assert "AA major moved" in str(caught.value)
+    assert "re-baseline" in str(caught.value)
+    assert "rankings.json" in str(caught.value)
+
+
+def test_update_benchmarks_recovers_after_rankings_quarantine(isolated_home, tmp_path):
+    config, _state = _provider_config(tmp_path)
+    _seed_catalog(config)
+    catalog = load_catalog_doc(config / "catalog.json")
+    router_ranking.publish_rankings(
+        router_ranking.build_rankings(
+            catalog, catalog_snapshot="catalog-1", catalog_sha256="00",
+            aa_index_version=4.3),
+        config)
+    # Owner re-baseline (docs/model_routing/REFRESH.md): quarantine the
+    # live rankings; history keeps the old baseline.
+    (config / "rankings.json").unlink()
+    get = _benchmark_routes(
+        [_aa_payload(_aa_model("alpha", intelligence=90), version=5.0)],
+        splits=_splits_payload(("agent", "train")),
+        rows=_rows_payload({"model": "Alpha", "score": 1.0}))
+    report = router_refresh.update_benchmarks(
+        config, get=get, secrets=_secrets(), aliases=_tiny_aliases())
+    assert report.kind == "benchmarks"
+    rankings = router_ranking.load_rankings(config / "rankings.json")
+    general = rankings.profiles["free-general"]
+    assert general.provenance.aa_index_version == pytest.approx(5.0)
+    assert general.provenance.lmarena_target == "agent/train"
+    fresh = load_catalog_doc(config / "catalog.json")
+    alpha = next(entry for entry in fresh.entries
+                 if entry.canonical_model_id == "example/alpha")
+    assert any("index5.0" in score.source for score in alpha.benchmarks.values())
+
+
+def test_update_providers_partially_expired_terms_still_publishes_fresh(
+        isolated_home, tmp_path):
+    from model_routing.models import is_usable, usability
+
+    config, _state = _provider_config(tmp_path)
+    old = (_now().date() - timedelta(days=8)).isoformat()
+    records = [
+        _record(provider, verified_at=old)
+        if provider in ("groq", "nvidia", "gemini") else _record(provider)
+        for provider in router_sources.PROVIDERS
+    ]
+    terms = router_terms.TermsFile(
+        terms=records,
+        opencode_free_models=router_terms.OpenCodeFreeList(
+            source="https://example.test/models", verified_at=_today(),
+            basis="synthetic", model_ids=["alpha-free"]))
+    get = _routed_get(_provider_routes(
+        [_or_model("example/alpha:free")], groq_ids=["alpha-groq"]))
+    report = router_refresh.update_providers(
+        config, get=get, secrets=_secrets(), terms=terms,
+        aliases=_tiny_aliases(), providers=["openrouter", "groq"])
+    assert report.stale is False
+    assert report.kept_last_good is False
+    catalog = load_catalog_doc(config / "catalog.json")
+    policy = RouterPolicy()
+    by_provider: dict = {}
+    for entry in catalog.entries:
+        for route in entry.deployments:
+            by_provider.setdefault(route.provider, []).append(route)
+    assert any(is_usable(route, policy) for route in by_provider["openrouter"])
+    assert all(usability(route, policy) == "paywalled"
+              for route in by_provider["groq"])
+
+
 def test_update_benchmarks_needs_a_catalog_first(isolated_home, tmp_path):
     config, _state = _provider_config(tmp_path)
     with pytest.raises(router_refresh.RefreshError, match="run update --providers first"):
