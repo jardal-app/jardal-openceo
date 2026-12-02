@@ -143,3 +143,255 @@ it offline).
    TASK-2026-00298): nothing installs or runs LiteLLM from this
    module, and no native `opencode` deployment ever enters
    `gateway.generated.yaml`.
+
+## Freshness: free-router cron (TASK-2026-01038)
+
+One pass, top to bottom, with command plus expected output. All
+commands run from the repo root; no step needs `claudej`.
+
+1. The block is installed once. `crontab -l` shows a single marked
+   block (`schedule.render_crontab_block`):
+   `# BEGIN free-router refresh (model_routing)`,
+   `15 2 * * * <python> <cli> update --benchmarks >> <state>/updater.log 2>&1`
+   (Cron A, daily),
+   `20 */6 * * * <python> <cli> update --providers >> <state>/updater.log 2>&1`
+   (Cron B, every 6 h),
+   `# END free-router refresh`.
+   Both lines share the one `updater.log`; times are host-local, so
+   confirm the zone with `timedatectl` at activation. Reinstalling
+   replaces the block instead of duplicating it (`schedule.install_block`).
+2. Dry-run changes nothing:
+   `./.venv/bin/python openceo-core/model_routing/schedule.py --dry-run`
+   prints the block above plus
+   `dry-run: no crontab change (use --install to apply)`.
+3. The log is fresh. `tail -n 20 ~/.local/state/free-router/updater.log`
+   (or `$XDG_STATE_HOME/free-router/updater.log`) ends with
+   `<iso-utc> update --providers OK: catalog <snap> rankings <snap>`
+   within the last ~6 h and
+   `<iso-utc> update --benchmarks OK: catalog <snap> rankings <snap>`
+   within the last ~24 h (`refresh._log_outcome`). Any `FAIL` line
+   names the cause after the colon; follow it to step 5.
+4. The snapshots agree.
+   `./.venv/bin/python openceo-core/model_routing/cli.py status`
+   reads `present` for config, state, policy, providers, catalog and
+   rankings, plus `snapshot: <id>`. Then
+   `free-router models --profile free-general --top 3` prints the same
+   snapshot id in its header line; a mismatch means a consumer still
+   holds a frozen round document (T12, by design) or a publish died
+   mid-write (re-run the failed `update`; the previous files stay
+   intact via `publish.atomic_write_json`).
+5. Per-source freshness.
+   `free-router sources --show-staleness` prints one line per provider
+   (`cli._run_sources` over `refresh.source_staleness`):
+   `<provider>: <n> entries, <m> verified, newest <iso-or-never>,
+   ttl 6h, fresh|stale`.
+   Every provider TTL is 6 h (`sources.SOURCE_TTLS`); naive persisted
+   stamps read as UTC and the TTL boundary is inclusive (sched-harden,
+   TASK-2026-01037). A trailing
+   `catalog is stale: <reason>` line means the last good catalog keeps
+   serving flagged stale. `--json` gives the same rows
+   machine-readable. Stale plus a `FAIL` line in `updater.log` is the
+   fail-closed contract, not data loss: the failed refresh kept the
+   previous snapshots byte-identical (T12), appended the `FAIL` line
+   and emitted a `refresh_failed` alert; a build with zero usable free
+   routes likewise keeps the last good catalog flagged `STALE`
+   (`refresh.update_providers`, `kept_last_good` alert).
+6. Alerts. `tail ~/.local/state/free-router/alerts.jsonl`
+   (`alerts.emit_alert`, one JSON line per event, never polled):
+   `refresh_failed` (failed update, source `update --providers` or
+   `update --benchmarks`), `no_free_models` (a successful refresh left
+   zero usable deployments), `gateway_security` (gateway freeze, see
+   Rollback step 4). No new lines since the last check is healthy.
+7. AA major nights. When every Cron A run fails with
+   `AA major moved; keeping previous`, Artificial Analysis shipped a
+   new index major and no automatic recovery exists by design
+   (`benchmarks.assert_same_aa_major` fails closed). This is Owner
+   action OA-3 below (quarantine + re-baseline per REFRESH.md), never
+   a code fix.
+
+## Agendas: shared schedule kernel (TASK-2026-01038)
+
+The kernel owns the only wait in the process; each domain agenda keeps
+its collection, handler and rules, wakes the kernel, and runs on
+per-agenda lanes so a slow handler never starves another agenda
+(`schedule_kernel/kernel.py`, pinned with doubles by sched-harden,
+TASK-2026-01037). Production registers, in boot order:
+
+| Agenda | Registered when | Fires on |
+|---|---|---|
+| `research` | `RESEARCH_ENABLED` **and** `RESEARCH_SCHEDULER_ENABLED` (both default `False`, `settings.py`) | due research schedules (`research/schedule_agenda.py`, `lanes = 1` serial) |
+| `horizon` | `HORIZON_ENABLED` (default `True`) | due horizon triggers (`horizon/schedule_agenda.py`) |
+| `ceo` | always | due/backlogged CEO reasons (`ceo/schedule_agenda.py`); out-of-process writers poke `POST /api/ceo/wake` with `{"agenda": "ceo"}` (bearer, `main.py`) |
+| `objectives-recovery` | always | due recovery parks (`objectives/schedule_agenda.py`); legacy parks are seeded at boot (`seed_recovery_parks`) |
+| `dispatcher` | always | due dispatches; DeadlineWatch is the agenda's second `next_due` (`dispatcher_schedule_agenda.py`) |
+| `mechanic-heartbeat` | always | heartbeat ticks (`mechanic/schedule_agenda.py`) |
+
+1. Service up.
+   `scripts/openceo-core-host.sh status` prints
+   `openceo-core host is running under systemd (unit active).`
+   plus the `release: {sha, dirty}` line. Any `WARNING` (two
+   instances, wrong port owner, stray processes) stops the pass:
+   fix the instance first, there is no second-opinion check.
+2. Identity.
+   `curl -s http://127.0.0.1:18765/health` returns
+   `{"status": "ok", "service": "openceo-core", "release": {...}}`
+   (`main.health`); the `release` matches the `status` line above.
+3. All expected agendas registered.
+   `scripts/openceo-core-host.sh logs 200` (i.e.
+   `journalctl --user -u openceo-core-host.service`) shows one boot line
+   `schedule-kernel started boot_id=<hex> agendas=[...]`
+   (`kernel.start`). The list must contain every agenda the flags
+   above imply: with research disabled and Horizon enabled it reads
+   `['ceo', 'dispatcher', 'horizon', 'mechanic-heartbeat',
+   'objectives-recovery']`; with both research flags on, `research`
+   joins first. A missing name means its flag is off or its
+   registration threw (the kernel logs and continues; one broken
+   agenda never blocks boot).
+4. `kernel.status()` is in-process only (no HTTP endpoint): `running`,
+   `boot_id`, and per agenda `lanes`, `in_flight`, `next_due`, `hot`,
+   `backoff_until`, `recovered` (claims reclaimed at boot),
+   `last_error` (phase + class name, no payloads). Production evidence
+   is therefore the boot line plus the per-agenda effects: free-router
+   `updater.log` lines for the crons, the research inventory below for
+   `research`, and the service log for CEO/dispatcher/recovery/horizon
+   passes. A `last_error` with phase `next_due_not_claimable`,
+   `foreign_boot_claim`, `duplicate_claim` or `claim_over_limit` is a
+   contract breach worth an incident; anything else is a domain failure
+   already counted in its lane.
+5. Restart semantics (context for OA-1): `start()` runs
+   `recover_at_boot` once per agenda before the loop; every agenda
+   reclaims other-boot claims with a single catch-up per overdue item,
+   never a burst (sched-harden pins this for `research` and for a
+   generic second agenda).
+
+## Research schedules: healthy inventory (TASK-2026-01038)
+
+Source of truth: the `research_schedules` collection (`db/mongo.py`);
+the agenda speaks to it through `next_due` / `claim_due` / `run` /
+`settle` / `recover_at_boot`. Sched-harden pins the exact inventory
+contract (`tests/test_schedule_operability_regress.py`, `_inventory`):
+
+- List **unfiltered**, sorted by `next_run_at` ascending
+  (`list_research_schedules` default sort, e.g. limit 1000): every
+  row plus counts by `status` and by `run_state`.
+- `nearest_claimable_due` = the minimum `next_run_at` over rows with
+  `status: active` **and** `run_state: idle`. It must equal
+  `agenda.next_due()` (the same single indexed query,
+  `next_research_schedule_due_at`); a skew means the listing and the
+  agenda disagree about what is claimable.
+- Claim rule (atomic `find_one_and_update`, `claim_next_research_schedule`):
+  `(status=active, run_state=idle, next_run_at <= now)`, oldest first,
+  sealed with an incremented `fencing_token` and `claimed_boot_id`;
+  `scheduled_for` freezes the executed due.
+- Settle rule (`settle` = `_complete`/`_retry` with identical formulas):
+  success clears the lease, records `last_run_at`/`last_result` and
+  computes the next strictly-future `next_run_at`; failure retries
+  with `backoff_seconds` up to `max_attempts` (default 3), then resumes
+  cadence. A stale fence is ignored, never forced.
+- Boot rule (`recover_research_schedules_for_boot`): with the single
+  instance per flock, **every** `running` row whose `claimed_boot_id`
+  differs from the fresh `boot_id` (including legacy rows without the
+  field) is orphaned at once, with no age threshold: back to `idle`,
+  lease cleared, `pending_reconcile: True`,
+  `last_error: recovered_after_restart`, and one catch-up
+  (`next_run_at = now`) per overdue active row. `expire_research_schedules`
+  then moves actives past `expires_at` to `expired` (never deleted).
+
+Healthy reads as follows (operator with host/Mongo access lists the
+collection as above; field names, not a canned query, so the check
+survives driver changes):
+
+1. Zero rows `running` with a `claimed_boot_id` from another boot.
+   Any such row after a restart means `recover_at_boot` did not run
+   for `research` (flag off mid-boot, or the agenda failed to register).
+2. `pending_reconcile` set on exactly the recovered rows, then cleared
+   by their first catch-up settle (`_complete_updates` writes
+   `pending_reconcile: False`). A row stuck `pending_reconcile: True`
+   with a fresh `next_run_at` is waiting for its single catch-up, not
+   broken; a row stuck with an old `next_run_at` never got reclaimed.
+3. Overdue actives converge to one execution each: no row accumulates a
+   burst for every missed interval, and `attempts` never exceeds
+   `max_attempts` without resuming cadence.
+4. `expired` rows stay for inspection (`dedupe_key` cleared, re-entry
+   creates a new subscription); `cancelled` rows likewise.
+
+## Owner actions, exact (TASK-2026-01038)
+
+Every step below needs host access, a production flag, or a restart:
+ticket executors never run them, they only record them here. Each
+action names its trigger, its literal command, and its post-check.
+No action uses or waits for `claudej`.
+
+- OA-1 — Restart the core (after a merge, a flag flip, or key rotation).
+  Trigger: any deploy or settings change. Command, from the main checkout:
+  `scripts/openceo-core-host.sh restart`
+  then `scripts/openceo-core-host.sh status`.
+  The restart deploys only from a clean tree (writes `{sha, dirty}` to
+  `.runtime/RELEASE` and aborts on tracked changes); the explicit
+  override `OPENCEO_ALLOW_DIRTY=1 scripts/openceo-core-host.sh restart`
+  starts with `dirty=true` recorded (TASK-2026-00367). Post-checks, in
+  order: `status` reads active with no `WARNING`; `/health` release
+  matches; the boot log shows the `schedule-kernel started` line with
+  every expected agenda; the research inventory shows zero foreign
+  `running` rows and `pending_reconcile` liquidated after the first
+  catch-up (section above). The free-router crons need no restart:
+  they run from the checkout, so the next Cron B after the merge
+  already carries the new code.
+- OA-2 — Install or remove the refresh block.
+  Trigger: first activation (TASK-2026-00299 owns the host activation),
+  path moves, or decommission. Commands:
+  `./.venv/bin/python openceo-core/model_routing/schedule.py --dry-run`
+  (review the two lines and the single log path),
+  `timedatectl` (confirm the host zone; cron times are host-local),
+  then `--install` (prints
+  `installed free-router refresh block in the user crontab`) or
+  `--uninstall` (prints `removed ...`, or
+  `no free-router refresh block installed; nothing to remove` when
+  already absent). Post-check: `crontab -l` shows the block exactly
+  once (install) or not at all (uninstall); after an install, the next
+  `updater.log` `OK` line arrives on schedule. Never wrap the cron
+  lines in an outer `flock -n` on `update.lock`: `run_update` already
+  locks in-process and a wrapper would self-lock every run.
+- OA-3 — AA index major re-baseline.
+  Trigger: every Cron A run fails with
+  `AA major moved; keeping previous`. Commands (data, not code):
+  back up `~/.config/free-router/rankings.json` to
+  `/tmp/rankings-aaOLD-backup.json`, move the live file aside (e.g.
+  into `history/` as `rankings-quarantined-aaOLD-<date>.json`), then
+  either run once
+  `./.venv/bin/python openceo-core/model_routing/cli.py update --benchmarks`
+  from the main checkout or wait for the next `15 2 * * *` run
+  (REFRESH.md § "AA index major moves"). Post-checks: one
+  `update --benchmarks OK` line in `updater.log`, and
+  `free-router models --profile free-general --top 3` serves the fresh
+  order. Never compare quality scores across the major break; the
+  provenance (`aa_index_version`) marks each baseline.
+- OA-4 — Router flags (review + research routing).
+  Trigger: paid-risk incident, bad ranking, or pilot gating.
+  `review.free_router.enabled: False` in the project config
+  (`config_loader.py`, default `True`; `free_router_settings`) takes
+  reviews back to the non-free waves only (manual list retired in
+  00428); `RESEARCH_FREE_ROUTER_ENABLED=false` (`settings.py`, default
+  `False`; `research_wiring.research_router_settings`) drops research
+  synthesis to the static model, keeping verified checkpoints under
+  `research_checkpoints/` on disk. Both need OA-1 to take effect in
+  long-lived workers. Post-checks: `validate-config` still `ok`;
+  the next review round / research synthesis runs without free slots;
+  `snapshot_max_age_hours` (default 30 both) unchanged unless the
+  incident says otherwise.
+- OA-5 — Agenda flags (research + horizon).
+  Trigger: enabling the research pilot or silencing Horizon.
+  Research registers only with **both**
+  `RESEARCH_ENABLED=true` and `RESEARCH_SCHEDULER_ENABLED=true`
+  (defaults `False`; `ResearchScheduleRuntime` skips registration
+  otherwise, so nothing is recovered, claimed or executed);
+  Horizon registers only with `HORIZON_ENABLED=true` (default `True`).
+  Both need OA-1. Post-check: the `schedule-kernel started` boot line
+  gains or loses the agenda name accordingly; for research, the
+  inventory section above reads healthy within one catch-up.
+- OA-6 — Key rotation record.
+  Trigger: any `FREE_ROUTER_*` value change in
+  `openceo-core/.env.free-router.local` (0600, names matter, values
+  never printed). The Key rotation section above owns the file edit;
+  the restart half is OA-1, and its post-checks apply plus
+  `free-router validate-config` reading `ok` for secrets.
