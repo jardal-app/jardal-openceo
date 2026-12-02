@@ -1,9 +1,9 @@
 ---
 document_id: objective-planner-routing-policy
 title: OpenCEO Objective Planner Routing Policy
-version: 1.7
+version: 1.8
 status: NORMATIVE
-updated: 2026-11-08
+updated: 2026-11-29
 runtime_document: true
 planner_reads_this_document: true
 language: en
@@ -134,8 +134,14 @@ The planner must not directly:
 - choose exact model IDs;
 - bypass quota admission;
 - perform payments merely because a browser tool exists;
-- deploy merely because a shell exists;
+- deploy to production merely because a shell exists;
 - silently invent an unavailable agent or tool.
+
+Rebuilding a project-declared breakable dev/test environment with the
+project's own documented command is plannable work, not a deployment:
+plan it as a ticket with verification instead of parking on the Owner.
+Production deploys, release tags and production migrations stay Owner
+work (Owner order 2026-11-29).
 
 Python/OpenCEO is the persistence authority.
 
