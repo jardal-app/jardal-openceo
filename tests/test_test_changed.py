@@ -29,7 +29,8 @@ def repo(tmp_path):
     git(tmp_path, "config", "user.email", "test@example.invalid")
     for path in ("tests/test_staged.py", "tests/test_edited.py", "tests/test_deleted.py",
                  "tests/test_moves.py", "tests/test_module_123.py", "tests/test_unrelated.py",
-                 "tests/test_tier_s_config_validation.py", "openceo-core/module.py"):
+                 "tests/test_tier_s_config_validation.py", "openceo-core/module.py",
+                 "tests/test_horizon_capture.py", "openceo-core/horizon/capture.py"):
         write(tmp_path, path)
     write(tmp_path, ".gitignore", "tests/test_ignored.py\n")
     git(tmp_path, "add", ".")
@@ -45,11 +46,12 @@ def test_selects_staged_edited_renamed_new_and_related_files(repo):
     write(repo, "tests/test_new.py")
     write(repo, "tests/test_ignored.py")
     write(repo, "openceo-core/module.py", "# code-only change")
+    write(repo, "openceo-core/horizon/capture.py", "# package-qualified test")
     write(repo, runner.PROJECT_CONFIG)
     (repo / "tests/test_deleted.py").unlink()
 
     assert runner.select_tests(repo, runner.changed_paths(repo, None)) == [
-        "tests/test_edited.py", "tests/test_module_123.py", "tests/test_new.py",
+        "tests/test_edited.py", "tests/test_horizon_capture.py", "tests/test_module_123.py", "tests/test_new.py",
         "tests/test_renamed with spaces.py", "tests/test_staged.py",
         "tests/test_tier_s_config_validation.py",
     ]

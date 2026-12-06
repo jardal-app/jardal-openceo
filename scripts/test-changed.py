@@ -48,9 +48,11 @@ def select_tests(root, paths):
         if source.parts[0] == "tests" and is_test_file(source):
             tests.add(path)
         elif source.suffix == ".py" and source.parts[0] != "tests":
-            stem = source.stem.replace("-", "_")
-            for pattern in (f"test_{stem}.py", f"test_{stem}_[0-9]*.py"):
-                tests.update(str(test.relative_to(root)) for test in (root / "tests").glob(pattern))
+            names = (source.stem, f"{source.parent.name}_{source.stem}")
+            for name in names:
+                stem = name.replace("-", "_")
+                for pattern in (f"test_{stem}.py", f"test_{stem}_[0-9]*.py"):
+                    tests.update(str(test.relative_to(root)) for test in (root / "tests").glob(pattern))
         tests.update(RELATED_TESTS.get(path, ()))
         for parent in source.parents:
             tests.update(RELATED_TESTS.get(f"{parent.as_posix()}/", ()))
