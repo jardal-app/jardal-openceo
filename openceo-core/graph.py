@@ -41,6 +41,14 @@ def _normalize_agent_name(value: Any) -> str:
     return str(value or "").strip().lower()
 
 
+def task_agent_hint(task: Mapping[str, Any]) -> str | None:
+    """Resolve the persisted hint, treating the default CEO agent as undecided."""
+    agent = task.get("agent")
+    if _normalize_agent_name(agent) in {"", AgentName.CEO.value}:
+        agent = None
+    return task.get("agent_hint") or agent
+
+
 def resolve_agent_gate(
     agent_hint: Any,
     params: Mapping[str, Any] | None,

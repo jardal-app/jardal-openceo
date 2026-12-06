@@ -2,6 +2,10 @@
 
 Resumen operativo corto del estado real del repo.
 
+## 2026-12-06 — Admisión de hijos no-DEV sin tier (TASK-2026-01051)
+
+El dispatcher admite hijos de objetivos sin tier cuando el catálogo confirma que su agente no-DEV puede ejecutarlos. La regresión cubre el arranque desde una espera previa y el bloqueo de rutas inválidas.
+
 ## 2026-11-28 — Las observaciones del revisor de plan ya no se pierden (TASK-2026-01019)
 
 - Orden del Owner, tras evaluar el plugin EGM (google/elephant-goldfish-model): «si corrige eso que dices para mejorarlo y pushea rama limpia y reinicia para que este mplementado».

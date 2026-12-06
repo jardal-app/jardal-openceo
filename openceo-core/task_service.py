@@ -36,7 +36,7 @@ import external_read as external_read_mod
 import external_send as external_send_mod
 from orchestration.precedents import default_store_path
 from catalog import load_role_skills
-from graph import OpenCEOGraph
+from graph import OpenCEOGraph, task_agent_hint
 from horizon.privacy import is_personal_scope
 from horizon.promotion import is_horizon_promoted
 from objectives import engine as engine_mod
@@ -4359,15 +4359,7 @@ class TaskService:
                         or params.get("use_workflow")
                     )
                     has_approval_phases = bool(task.get("workflow_phases")) and not explicit_yaml_target
-                    # Explicit routing first: the persisted hint, else the
-                    # persisted agent (legacy mirrors carry the name
-                    # there) — except the "ceo" default, which is
-                    # undecided and must not shadow params.target_agent.
-                    # Nothing undecided reaches the graph: the pre-stage
-                    # planned every pedido above.
-                    agent = task.get("agent")
-                    agent = agent if str(agent or "").strip().lower() not in {"", "ceo"} else None
-                    hint = task.get("agent_hint") or agent
+                    hint = task_agent_hint(task)
                     if has_approval_phases:
                         graph_out = await self._graph.execute(task, agent_hint=hint)
                     elif self._workflow_service is not None:

@@ -793,9 +793,42 @@ class ReserveTests(unittest.IsolatedAsyncioTestCase):
 
 
 class RoutingTests(unittest.IsolatedAsyncioTestCase):
+    async def test_parked_non_dev_child_launches_without_assigning_a_tier(self) -> None:
+        repo = _FakeRepo([
+            _ticket("bootstrap", objective_id="OBJ-1", coding_tool=None,
+                    agent_hint="operations",
+                    waiting_reason="routing_missing: no routing value"),
+            _ticket("dependent", objective_id="OBJ-1", blocked_by=["bootstrap"]),
+        ])
+        launched: list[str] = []
+        out = await _dispatcher(repo, _FakeService(repo), launched).dispatch_cycle(now=_NOW)
+        await _drain()
+        self.assertEqual(launched, ["bootstrap"])
+        self.assertEqual(out["parked"], 1)
+        self.assertIsNone(repo.tasks["bootstrap"]["coding_tool"])
+        self.assertIsNone(repo.tasks["bootstrap"]["waiting_reason"])
+        self.assertEqual(repo.tasks["dependent"]["waiting_reason"], "blocked_by: bootstrap")
+
+    async def test_non_dev_child_uses_planner_target_when_hint_is_absent(self) -> None:
+        repo = _FakeRepo([
+            _ticket("research", objective_id="OBJ-1", coding_tool=None, agent="ceo",
+                    params={"target_agent": "research"}),
+        ])
+        launched: list[str] = []
+        await _dispatcher(repo, _FakeService(repo), launched).dispatch_cycle(now=_NOW)
+        await _drain()
+        self.assertEqual(launched, ["research"])
+
     async def test_objective_child_without_tier_parks_routing_missing(self) -> None:
         repo = _FakeRepo([
             _ticket("child-1", project="free", objective_id="OBJ-1", coding_tool=None),
+            _ticket("dev", objective_id="OBJ-1", coding_tool=None, agent_hint="dev"),
+            _ticket("unknown", objective_id="OBJ-1", coding_tool=None, agent_hint="unknown"),
+            _ticket("human", objective_id="OBJ-1", coding_tool=None, agent_hint="owner"),
+            _ticket("bad-tier", objective_id="OBJ-1", coding_tool="unknown",
+                    agent_hint="operations"),
+            _ticket("legacy-dev", objective_id="OBJ-1", coding_tool=None, agent="dev",
+                    params={"target_agent": "operations"}),
         ])
         service = _FakeService(repo)
         launched: list[str] = []
@@ -803,12 +836,12 @@ class RoutingTests(unittest.IsolatedAsyncioTestCase):
         out = await _dispatcher(repo, service, launched, monitor=monitor).dispatch_cycle(now=_NOW)
         await _drain()
         self.assertEqual(launched, [])
-        self.assertEqual(out["parked"], 1)
+        self.assertEqual(out["parked"], len(repo.tasks))
         self.assertEqual(monitor.calls, [])
-        row = await repo.get_task("child-1")
-        assert row is not None
-        self.assertTrue(str(row["waiting_reason"]).startswith("routing_missing:"))
-        self.assertIsNone(row["resume_at"])
+        for task_id, row in repo.tasks.items():
+            with self.subTest(task_id=task_id):
+                self.assertTrue(str(row["waiting_reason"]).startswith("routing_missing:"))
+                self.assertIsNone(row["resume_at"])
 
     async def test_loose_ticket_launches_tier_unaware(self) -> None:
         # Deliberate contract change (TASK-2026-00204): no keyword peek.

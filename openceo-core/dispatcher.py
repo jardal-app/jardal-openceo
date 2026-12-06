@@ -13,10 +13,10 @@ enforcement stays at build time in ``agents.dev.session``, which owns the
 atomic acquire), and an atomic claim against double dispatch
 (``MongoRepository.claim_queued_ticket``).
 
-Routing is enforced before admission: objective children without the planner
-tier park fail-closed as ``routing_missing``; loose tickets without a tier
-launch tier-unaware and the run pre-stage plans the pedido before executing
-(TASK-2026-00204). Tickets
+Objective children require a planner tier for DEV work or an executable
+non-DEV agent. An unresolved route parks as ``routing_missing``. Loose
+tickets without a tier launch tier-unaware and the run pre-stage plans
+each pedido before executing (TASK-2026-00204). Tickets
 whose Jardal ERP business link is still pending never launch. Wait reasons are
 typed (``state.WAIT_*``) and stored on the ticket's ``waiting_reason`` so
 the dashboard and Horizon read them through the existing queries. All of
@@ -37,6 +37,8 @@ from typing import Any, Awaitable, Callable
 
 from agents.dev.review_policy import resolve_review, review_wait_reason
 from agents.dev.routing import ROUTING_MISSING_REASON, resolve_coding_tool
+from catalog import load_catalog
+from graph import resolve_agent_gate, task_agent_hint
 from state import (
     WAIT_BLOCKED_BY,
     WAIT_LIMIT_GLOBAL,
@@ -44,6 +46,7 @@ from state import (
     WAIT_LIMIT_PROJECT,
     WAIT_QUOTA,
     WAIT_REPO_BUSY,
+    AgentName,
     CodingTool,
     TaskStatus,
 )
@@ -117,6 +120,20 @@ def _business_link_pending(ticket: dict[str, Any]) -> bool:
     if not str(mirror.get("name") or "").strip() and mirror.get("ref"):
         return True
     return False
+
+
+def _has_non_dev_route(ticket: dict[str, Any]) -> bool:
+    raw_tier = ticket.get("coding_tool")
+    if raw_tier is not None and str(raw_tier).strip():
+        return False
+    params = ticket.get("params")
+    if params is not None and not isinstance(params, dict):
+        return False
+    hint = task_agent_hint(ticket)
+    if not (hint or (params or {}).get("target_agent")):
+        return False
+    gate = resolve_agent_gate(hint, params, None, load_catalog())
+    return gate.proceed and gate.hint not in {None, AgentName.DEV.value}
 
 
 def execution_repo_for_project_config(project_config: Any) -> str | None:
@@ -468,9 +485,8 @@ class Dispatcher:
         decision = resolve_coding_tool(ticket)
         effective = ticket
         effective_tier = decision.tool
-        if effective_tier is None and ticket.get("objective_id"):
-            # Planner/validation gap: assigning a tier would mask it, so
-            # this stays fail-closed (same shape as the build-time path).
+        if (effective_tier is None and ticket.get("objective_id")
+                and not _has_non_dev_route(ticket)):
             await self._park(
                 ticket, f"{ROUTING_MISSING_REASON}: {decision.detail}",
                 None, now,
@@ -484,10 +500,6 @@ class Dispatcher:
             if review_hold is not None:
                 await self._park(ticket, review_hold, None, now)
                 return "parked"
-        # A loose ticket without a tier is either a pedido (the run
-        # pre-stage plans it before executing, TASK-2026-00204) or
-        # explicit non-dev work: admission proceeds tier-unaware and
-        # the run decides. No keyword peek anymore.
         if ticket.get("blocked_by") and await self._service.blockers_open(ticket):
             blockers = ",".join(str(b) for b in (ticket.get("blocked_by") or []))
             await self._park(ticket, f"{WAIT_BLOCKED_BY}: {blockers}", None, now)
