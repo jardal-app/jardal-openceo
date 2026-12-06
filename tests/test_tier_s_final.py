@@ -20,6 +20,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import pytest
+
 CORE = Path(__file__).resolve().parents[1] / "openceo-core"
 if str(CORE) not in sys.path:
     sys.path.insert(0, str(CORE))
@@ -122,6 +124,7 @@ def _git(repo: Path, *args: str) -> str:
     return proc.stdout.strip()
 
 
+@pytest.mark.e2e
 class TierSFinalTests(unittest.IsolatedAsyncioTestCase):
     async def test_final_cycle_closes_and_frees_everything(self):
         temp = tempfile.TemporaryDirectory()

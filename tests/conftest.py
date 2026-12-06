@@ -44,10 +44,11 @@ except OSError:
 
 
 def pytest_configure(config):
-    """Register the free-router ``live`` marker (TASK-2026-00287)."""
+    """Register markers for opt-in validation."""
     config.addinivalue_line(
         "markers", "live: real-provider calls, only with FREE_ROUTER_LIVE=1"
     )
+    config.addinivalue_line("markers", "e2e: complete workflow validation")
 
 
 def pytest_collection_modifyitems(items):

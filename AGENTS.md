@@ -29,20 +29,15 @@ Sesiones del Owner: lee CLAUDE.md.
 - Never create venvs in `/tmp`; never force-install into system python
 - Compile-check touched files: `python3 -m py_compile <files>`
 
-### Validate before finishing
+### Validate changed behavior
 
-```bash
-./.venv/bin/python -m pytest tests/test_tier_s_final.py tests/test_tier_s_contract.py \
-  tests/test_coding_tool_routing.py tests/test_tier_s_config_validation.py -q
-```
-
-Full suite (~8 min): `./.venv/bin/python -m pytest tests/ -q`
+- Run `./.venv/bin/python scripts/test-changed.py` for local edits. Add `--base main` for branch commits or `--list` to preview.
+- Add the relevant pytest file or node when Git and the filename matches miss coverage. For frontend changes, validate the affected UI behavior and build if relevant.
+- Prefer unit tests and use mocks or simulated CLIs for integration. Mark complete workflows `e2e` and real-provider tests `live`. Run those and the full suite on a separate, explicit validation request.
 
 ### Service (host mode)
 
-```bash
-scripts/openceo-core-host.sh restart|status
-```
+Use `scripts/openceo-core-host.sh restart|status`.
 
 The core runs only as the user unit `openceo-core-host.service`
 (TASK-2026-00510): `start`/`stop`/`restart`/`status`/`logs` always go
@@ -94,15 +89,5 @@ the boot log (TASK-2026-00367).
 - No secrets, credentials, or personal data in notes or temp docs.
 - Conventions over configuration: mirror sibling code, reuse its helpers.
 - Work rules live in the vault practices/ index (CLAUDE.md §1); zone rules in `.claude/rules/`.
-- Owner rule (2026-10-14; current epic TASK-2026-00248): validation uses
-  only simple, targeted logic/contract/communication tests with mocks,
-  simulated executors/CLIs, or non-generative echo/help/version checks.
-  No validation calls to live models, extensive integrated rehearsals
-  (including simulated ones), or full objective/mission/Tier S test runs.
-  Run the mandatory focused checks above; do not require the full suite
-  to close this epic. These limits concern tests, not CLI invocations
-  needed to implement authorized work. They supersede the component-test
-  token allowance from completed epic TASK-2026-00187. Its pilots remain
-  separate in TASK-2026-00233 (TASK-2026-00219 and TASK-2026-00224), only
-  with `valida` in a dedicated Owner session and completed dependencies,
-  never through the current coding loop (CLAUDE.md §10).
+- Real pilots TASK-2026-00219 and TASK-2026-00224 stay in TASK-2026-00233
+  for dedicated Owner sessions with their dependencies complete.

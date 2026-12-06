@@ -80,12 +80,6 @@ MARKERS = (WORK_READY, WORK_CONTINUE, WORK_DONE, WORK_OWNER, WORK_BLOCKED,
            EPIC_DONE)
 CLOSED = ("Completed", "Cancelled")
 
-GATE_TESTS = [
-    "tests/test_tier_s_final.py",
-    "tests/test_tier_s_contract.py",
-    "tests/test_coding_tool_routing.py",
-    "tests/test_tier_s_config_validation.py",
-]
 KNOWLEDGE_SCOPE = ("vault/projects/jardal/jardal-openceo/", "vault/templates/",
                    ".agents/skills/llm-vault-links/", "scripts/",
                    "config/", "README.md")
@@ -1012,16 +1006,12 @@ def verify_code(c: dict, t: dict) -> tuple[bool, str]:
                     "main...origin/main"], 60)
     if code != 0 or out.strip() != "0\t0":
         return False, f"main no pusheado ({out.strip()})"
-    targets = GATE_TESTS + [p for p in c["tests"] if (REPO / p).exists()]
+    command = [str(PYTHON), "scripts/test-changed.py"]
     base = t["base"].get("openceo", "")
     if base:
-        _code, changed, _err = run(["git", "diff", "--name-only",
-                                    f"{base}..main", "--", "tests/"], 60)
-        targets += [p for p in changed.split()
-                    if Path(p).name.startswith("test_") and p.endswith(".py")
-                    and (REPO / p).exists()]
-    code, out = sh([str(PYTHON), "-m", "pytest", *dict.fromkeys(targets),
-                    "-q"], 900)
+        command.extend(["--base", base])
+    command.extend(p for p in c["tests"] if (REPO / p).exists())
+    code, out = sh(command, 900)
     if code != 0:
         return False, "tests rojos:\n" + out[-2000:]
     ok, why = verify_ruff()

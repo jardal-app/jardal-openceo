@@ -17,4 +17,4 @@ Solo para cambios en el cockpit personal del Owner. Spec en `jardal-horizon/READ
 - Sin polling ni barridos: triggers persistidos con `next_run_at`, un único timer reactivo.
 - Modo degradado por construcción: capacidad, planificación y revisión sin LLM.
 - Finanzas vía adapter hacia Jardal ERP; sin floats para dinero ni contabilidad propia.
-- Validación de la zona: `./.venv/bin/python -m pytest tests/test_horizon_*.py -q` y `npm run build` en `openceo-react`.
+- Selecciona las pruebas de Horizon que cubran el cambio. Para cambios de interfaz, valida el comportamiento afectado y ejecuta `npm run build` en `openceo-react` si corresponde.

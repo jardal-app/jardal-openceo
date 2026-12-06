@@ -39,6 +39,31 @@ def test_ready_marker_advances_work_phase():
     assert marker == automatico.WORK_READY
 
 
+def test_verify_code_uses_saved_base_and_ticket_tests(monkeypatch):
+    child = dict(_child(), tests=["tests/test_automatico_prompt_349.py"])
+    ticket = dict(_ticket(), base={"openceo": "ancestor"})
+    calls = []
+
+    def sh(args, timeout):
+        calls.append(args)
+        if args[:2] == ["git", "rev-list"]:
+            return 0, "0\t0"
+        if args[0] == "bash":
+            return 0, "1"
+        return 0, ""
+
+    monkeypatch.setattr(automatico, "repo_problem", lambda: "")
+    monkeypatch.setattr(automatico, "sh", sh)
+    monkeypatch.setattr(automatico, "verify_ruff", lambda: (True, ""))
+    monkeypatch.setattr(automatico, "health", lambda: "200")
+
+    assert automatico.verify_code(child, ticket)[0]
+    assert [args for args in calls if args[0] == str(automatico.PYTHON)] == [[
+        str(automatico.PYTHON), "scripts/test-changed.py", "--base", "ancestor",
+        "tests/test_automatico_prompt_349.py",
+    ]]
+
+
 ENFORCE = {"20.3": True}
 FP_A = {"fp": "sha256:" + "a" * 64, "complete": True, "paths": 1,
         "bytes": 10, "head": "h", "error": None}

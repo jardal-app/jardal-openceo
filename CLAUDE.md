@@ -19,7 +19,7 @@ Cómo se trabaja en este proyecto (vault, una nota por área; cada regla con fue
 - Autonomía y escalado (`practices/autonomia-y-escalado.md`): avanzar solo; el Owner solo donde hace falta un humano.
 - Ciclo automático y revisión (`practices/ciclo-automatico-y-revision.md`): bucles sin tokens ni `Pending Review`; revisores del bucle con quórum 1 (distinto del quórum en 2 rondas de Tier S, §5).
 - Comunicación y atribución (`practices/comunicacion-y-atribucion.md`): «orden del Owner» solo para sus palabras; traspaso en `STATUS.md`.
-- Validación (`practices/validacion.md`): tests con el venv de la raíz; LLM solo con modelo gratuito; confirmar con mutaciones.
+- Validación (`practices/validacion.md`): pruebas de los cambios con el venv de la raíz y LLM simulado en el ciclo diario.
 
 Hub: nota del proyecto en el vault; detalle bajo demanda, nunca el vault entero.
 
@@ -40,20 +40,12 @@ Hub: nota del proyecto en el vault; detalle bajo demanda, nunca el vault entero.
 ## 3. Comandos
 
 ```bash
-./.venv/bin/python -m pytest tests/ -q   # tests, siempre con el venv de la raíz
+./.venv/bin/python scripts/test-changed.py  # añade --base main para incluir commits de la rama
 scripts/openceo-core-host.sh restart     # rearranque canónico; nunca `python main.py` directo
 scripts/openceo-core-host.sh status      # verifica instancia única + dueño del puerto
 ```
 
-`restart` solo despliega desde un commit limpio: escribe el SHA en
-`.runtime/RELEASE` (`{sha, dirty}`) y aborta con cambios rastreados; el
-override explícito `OPENCEO_ALLOW_DIRTY=1` arranca dejando `dirty=true`
-registrado. El core expone esa identidad en `/health` (`release`) y en el
-log de arranque (TASK-2026-00367).
-
-**Instancia única (obligatorio)**: solo un openceo-core por host. El lifespan tiene efectos globales y uvicorn lo ejecuta antes de bindear: una segunda instancia corrompe el estado y muere con `Errno 98`. `main.py` toma un flock en `.runtime/openceo-core-host.lock` y muere con exit 3 si está tomado. El core solo corre como la unidad systemd de usuario (TASK-2026-00510): `start`/`stop`/`restart`/`status`/`logs` delegan siempre en `systemctl --user`/`journalctl` y fallan con el comando de instalación si la unidad no está instalada; no hay arranque por script.
-
-**systemd (TASK-2026-00370)**: unidad de usuario `openceo-core-host.service` (corre como `develop` con linger; `ExecStart=.../openceo-core-host.sh foreground`). `Restart=on-failure` con `RestartSec=10`, tope `StartLimitBurst=5` en `StartLimitIntervalSec=600`, `RestartPreventExitStatus=3` y `OnFailure=openceo-alert.service`. `ExecStopPost=record-exit.sh` escribe `.runtime/last-exit.json`; ante un fallo (incluido el agotamiento de reinicios) `openceo-alert.sh` avisa sin depender del core (spool `.runtime/alerts.log`, syslog, `OPENCEO_ALERT_WEBHOOK` opcional). Migración en `deploy/systemd/README.md` (`scripts/openceo-systemd-migrate.sh install|uninstall|status`).
+El contrato de instancia única y de release está en [AGENTS.md](AGENTS.md#service-host-mode). La instalación y los detalles de systemd están en [deploy/systemd/README.md](deploy/systemd/README.md).
 
 ---
 

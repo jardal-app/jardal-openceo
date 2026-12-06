@@ -2,6 +2,10 @@
 
 Resumen operativo corto del estado real del repo.
 
+## 2026-12-06 — Pruebas según el cambio (TASK-2026-01052)
+
+El selector `./.venv/bin/python scripts/test-changed.py` se usa para la validación local, los gates y el cierre de `automatico.py`. Añade `--base main` para incluir commits de la rama. El ciclo completo de Tier S queda fuera de la validación ordinaria.
+
 ## 2026-12-06 — Admisión de hijos no-DEV sin tier (TASK-2026-01051)
 
 El dispatcher admite hijos de objetivos sin tier cuando el catálogo confirma que su agente no-DEV puede ejecutarlos. La regresión cubre el arranque desde una espera previa y el bloqueo de rutas inválidas.
