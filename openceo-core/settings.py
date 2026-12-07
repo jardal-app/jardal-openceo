@@ -233,6 +233,9 @@ class Settings(BaseSettings):
     # queued (autorun=false) so conversion can be verified first; release
     # them later via POST /api/tasks/{task_id}/run.
     TIER_S_OBJECTIVE_CHILD_AUTORUN: bool = True
+    DEV_INACTIVE_ACCOUNTS: str = ""
+    DEV_PAUSED_TIERS: str = ""
+    OBJECTIVE_PLANNER_FLEXIBLE_PROJECTS: str = ""
     # F3 dispatcher (TASK-2026-00113): events + one conditional backup
     # trigger. No polling: WAITING_POLL_SECONDS is retired.
     DISPATCHER_BACKUP_SECONDS: int = 300

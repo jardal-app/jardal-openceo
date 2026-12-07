@@ -192,14 +192,14 @@ def objectives_wiring_config(
 ) -> dict[str, Any]:
     """Review/executor wiring the objectives engine needs (TASK-2026-00141).
 
-    Reads only the global ``objective_planner``, ``objectives`` and shared
-    ``review`` blocks: the engine never looks at ``dev.tier_s`` (the
-    ``dev.tier_s.objectives`` legacy fallback is retired). Shared by the
+    Uses the global planner, objectives and review config and the
+    administrative tier holds computed by ConfigLoader. Shared by the
     company-level :class:`ObjectiveService` and the dev flows
     (``DevSessionManager._objective_env_for``), so both resolve the planner
     role and the review machinery from one place.
     """
     planner_cfg = dict(project_config.get("objective_planner", {}) or {})
+    planner_cfg["tier_holds"] = (project_config.get("dev") or {}).get("tier_holds") or {}
     objectives_cfg = dict(project_config.get("objectives", {}) or {})
     review = project_config.get("review", {}) or {}
     review_roles = review.get("roles", {}) or {}

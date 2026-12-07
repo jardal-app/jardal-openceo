@@ -2,6 +2,10 @@
 
 Resumen operativo corto del estado real del repo.
 
+## 2026-12-07 — Disponibilidad operativa de tiers DEV (TASK-2026-01074)
+
+El planner de objetivos y pedidos usa la disponibilidad administrativa. La configuración del host declara `DEV_INACTIVE_ACCOUNTS`, `DEV_PAUSED_TIERS` y los proyectos con flexibilidad en `OBJECTIVE_PLANNER_FLEXIBLE_PROJECTS`. El despacho conserva el tier de los tickets en espera y aplica la cuota al reactivar su ejecución.
+
 ## 2026-12-06 — Pruebas según el cambio (TASK-2026-01052)
 
 El selector `./.venv/bin/python scripts/test-changed.py` se usa para la validación local, los gates y el cierre de `automatico.py`. Añade `--base main` para incluir commits de la rama. El ciclo completo de Tier S queda fuera de la validación ordinaria.

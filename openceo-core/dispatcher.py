@@ -33,10 +33,12 @@ import logging
 from collections import Counter
 from contextlib import suppress
 from datetime import datetime, timedelta, timezone
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable, Mapping
 
 from agents.dev.review_policy import resolve_review, review_wait_reason
-from agents.dev.routing import ROUTING_MISSING_REASON, resolve_coding_tool
+from agents.dev.routing import (
+    ROUTING_MISSING_REASON, TIER_INACTIVE_REASON, resolve_coding_tool, tier_hold_reason,
+)
 from catalog import load_catalog
 from graph import resolve_agent_gate, task_agent_hint
 from state import (
@@ -191,6 +193,7 @@ class Dispatcher:
         launcher: Callable[[str], Awaitable[Any]] | None = None,
         repo_for_project: Callable[[str], str | None] | None = None,
         deadline_watch: Any | None = None,
+        tier_holds: Mapping[str, str] | None = None,
     ) -> None:
         self._repo = repo
         self._settings = settings
@@ -199,6 +202,7 @@ class Dispatcher:
         self._launcher = launcher or service.run_task
         self._repo_for_project = repo_for_project
         self._deadline_watch = deadline_watch
+        self._tier_holds = tier_holds or {}
         self._job: asyncio.Task[Any] | None = None
         self._stop = asyncio.Event()
         self._wake = asyncio.Event()
@@ -479,12 +483,15 @@ class Dispatcher:
             # No execution on work with no business record (§8/§10). The
             # repair path wakes when the link heals; the backup is the net.
             return "skipped"
+        decision = resolve_coding_tool(ticket)
+        effective_tier = decision.tool
+        tier_hold = tier_hold_reason(effective_tier, self._tier_holds)
+        if tier_hold is not None:
+            await self._park(ticket, tier_hold, None, now)
+            return "parked"
         resume_at = _aware(ticket.get("resume_at"))
         if resume_at is not None and resume_at > now:
             return "skipped"
-        decision = resolve_coding_tool(ticket)
-        effective = ticket
-        effective_tier = decision.tool
         if (effective_tier is None and ticket.get("objective_id")
                 and not _has_non_dev_route(ticket)):
             await self._park(
@@ -524,7 +531,7 @@ class Dispatcher:
                 await self._park(ticket, WAIT_LIMIT_GLOBAL, None, now)
                 return "parked"
             can, new_resume, reason = await self._rate_monitor.admission_for_ticket(
-                effective, active_tickets=active_view,
+                ticket, active_tickets=active_view,
             )
             if not can:
                 await self._park(ticket, reason or WAIT_QUOTA, new_resume, now)
@@ -626,6 +633,8 @@ class Dispatcher:
             if str(ticket.get("task_id") or "") in launched:
                 continue
             if not self._service._task_allows_autorun(ticket):
+                continue
+            if str(ticket.get("waiting_reason") or "").startswith(f"{TIER_INACTIVE_REASON}:"):
                 continue
             holders += 1
             scheduled_only = False

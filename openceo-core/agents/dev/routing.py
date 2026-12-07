@@ -24,9 +24,64 @@ from state import CodingTool
 #: Typed wait reason when no routing value resolves (design §3.2, §14.2).
 #: The ticket is not dispatched; there is no fallback.
 ROUTING_MISSING_REASON = "routing_missing"
+TIER_INACTIVE_REASON = "tier_inactive"
 
 #: Default Tier C executor chain (design v2 §3.1, §17.1): first available.
 TIER_C_CHAIN: tuple[str, ...] = ("muse", "dsh", "claudep")
+
+
+def dev_tier_holds(
+    dev: Mapping[str, Any], inactive_accounts: str, paused_tiers: str,
+) -> dict[str, str]:
+    accounts = {entry.strip().lower() for entry in inactive_accounts.split(",")}
+    paused = {entry.strip().lower() for entry in paused_tiers.split(",")}
+    tiers = dev.get("tiers") or {}
+    tier_s = dev.get("tier_s") or {}
+    holds = {
+        tier.value: "tier paused in configuration"
+        for tier in CodingTool if tier.value in paused
+    }
+
+    def inactive(spec: Mapping[str, Any], account: str = "") -> bool:
+        name = str(spec.get("account") or spec.get("label") or account).lower()
+        return spec.get("active") is False or bool(name and name in accounts)
+
+    roles = tier_s.get("roles") or {}
+    required = {
+        "planner": roles.get("planner"),
+        "plan-reviewer": roles.get("plan_reviewer") or roles.get("plan-reviewer"),
+        "builder": roles.get("builder"),
+    }
+    for role, spec in required.items():
+        if not spec or inactive(spec):
+            holds.setdefault("tier_s", f"required role {role} is missing or inactive")
+    if inactive(tier_s):
+        holds.setdefault("tier_s", "tier disabled in configuration")
+    for tier, default_account in (("tier_a", "claudej"), ("tier_b", "codexf")):
+        if inactive(tiers.get(tier) or {}, default_account):
+            holds.setdefault(tier, "configured executor is inactive")
+    tier_c = tiers.get("tier_c") or {}
+    if inactive(tier_c) or not active_tier_c_chain(tier_c, accounts):
+        holds.setdefault("tier_c", "no active executor in the configured chain")
+    return holds
+
+
+def active_tier_c_chain(
+    tier: Mapping[str, Any], inactive_accounts: set[str],
+) -> list[str]:
+    links = tier.get("chain", TIER_C_CHAIN)
+    return [
+        link for link in links if link
+        and (tier.get(link) or {}).get("active") is not False
+        and str((tier.get(link) or {}).get("account") or link).lower()
+        not in inactive_accounts
+    ]
+
+
+def tier_hold_reason(tool: CodingTool | None, holds: Mapping[str, str]) -> str | None:
+    if tool is not None and tool.value in holds:
+        return f"{TIER_INACTIVE_REASON}: {tool.value}: {holds[tool.value]}"
+    return None
 
 
 def _coerce_tier(value: Any) -> CodingTool | None:

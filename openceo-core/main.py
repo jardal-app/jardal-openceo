@@ -237,6 +237,7 @@ dispatcher = Dispatcher(
     service=task_service,
     rate_monitor=rate_monitor,
     repo_for_project=_dispatcher_repo_for,
+    tier_holds=config_loader.load_project(None)["dev"]["tier_holds"],
 )
 task_service.set_dispatcher_wake(dispatcher.wake)
 # F4 CEO loop (TASK-2026-00119): scheduled mandate-cadence reviews plus

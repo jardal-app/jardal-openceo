@@ -19,31 +19,11 @@ parent: ../routing_policy.md
 
 ## 18. DEV tier semantics
 
-DEV has exactly four execution tiers:
-
-```text
-tier_s
-tier_a
-tier_b
-tier_c
-```
-
-Use these mental labels:
-
-```text
-C = DEFAULT SAFE EXECUTION
-B = COMPLEX STRONG SOLVING
-A = DISCOVERY / ARCHITECTURE / RECOVERY
-S = CRITICAL WORK: INDEPENDENT CHALLENGE + VERIFY + CONVERGE
-```
-
-The four executors are all top-tier programming models within a few
-points of each other. Letters order the work by nature, not the models
-by quality: `tier_c` is the default for specified work a single
-top-model session can own. S, A and B are chosen only with their
-verifiable justification (§20, §21, §26); when none applies, C.
-
-Quota is not the technical definition of a tier. Quota admission is handled separately.
+Apply §27 to classify the work among the four top-tier executors. The
+live DEV TIER AVAILABILITY section limits assignments in flexible projects,
+including money and critical work. Keep acceptance and risk controls when
+falling back. In strict mode or with every tier inactive, assign the
+technical tier and let it wait for reactivation. Quota remains separate (§28).
 
 ## 19. Tier S — independent high assurance for critical work
 
@@ -316,14 +296,11 @@ zero-change close. Without the flag the no-changes guard is unchanged.
 
 ## 28. Quota is separate from technical routing
 
-After technical classification, deterministic admission control protects scarce Tier-S capacity.
-
-Configuration must define reservations for the scarce accounts/families used by Tier S: Claude and Codex, and Muse, which carries the Tier S builder and closer, the objective planner and the CEO review and is shared with the C primary link.
-
-The reservations are quota for the Tier S family, with a fixed semantic:
-
-- honored by Tier A/B admission and by the Tier C primary link (below its reserve the same C ticket runs on the next chain link, §25);
-- consumed down to zero by Tier S: its cycle, its arbiter and the objective final-review arbiter. Their quota gate never applies the reservation; only real exhaustion parks them.
+Reserve capacity for the Tier S accounts Claude and Codex, and for Muse
+(also used by C, the planner and CEO review). A/B admission honors the
+reserve, and C moves to its next link below reserve (§25). Tier S, its
+arbiter and the objective final-review arbiter may consume down to zero.
+Their quota gate never applies the reservation.
 
 A Tier A or Tier B ticket that would invade its configured reservation becomes:
 

@@ -594,6 +594,40 @@ async def _validate_completion(
                       f"{str(ticket.completes_task_id or '')!r}")
 
 
+def eligible_dev_tiers(config: Mapping[str, Any]) -> tuple[str, ...] | None:
+    if config.get("active_tiers_only") is not True:
+        return None
+    holds = config.get("tier_holds") or {}
+    return tuple(tier.value for tier in DevTier if tier.value not in holds) or None
+
+
+def dev_tier_prompt(config: Mapping[str, Any]) -> str:
+    holds = config.get("tier_holds") or {}
+    inactive = ", ".join(f"{tier} ({reason})" for tier, reason in holds.items())
+    eligible = eligible_dev_tiers(config)
+    if eligible is not None:
+        rule = (
+            f"Flexible routing. Select DEV coding_tool only from: {', '.join(eligible)}. "
+            "Apply the normal technical preferences within this list. If the "
+            "preferred tier is inactive, use the best eligible tier even for "
+            "money, security or maximum-assurance work. Keep all acceptance "
+            "and risk controls and explain the fallback in tier_reason. "
+            "If C is inactive, why_not_c may cite that."
+        )
+    else:
+        rule = (
+            "Use the technical tier required by the work. An inactive tier can "
+            "still be assigned and the ticket waits for its reactivation."
+        )
+    return (
+        f"DEV TIER AVAILABILITY (applies only to target_agent == dev)\n"
+        f"Administratively inactive: {inactive or 'none'}. {rule}\n"
+        "Quota windows, cooldowns and occupied slots are temporary admission "
+        "waits. They do not change tier eligibility. Humans and other agents "
+        "never receive a DEV tier."
+    )
+
+
 async def validate_planner_result(
     result: PlannerResult,
     *,
@@ -607,6 +641,7 @@ async def validate_planner_result(
     unreleasable: Mapping[str, str] | None = None,
     research_briefs: Collection[str] = (),
     pending_research: Collection[str] = (),
+    eligible_dev_tiers: Collection[str] | None = None,
 ) -> list[str]:
     """Deterministic validation (routing policy §17). Returns errors.
 
@@ -678,6 +713,12 @@ async def validate_planner_result(
                     str(entry.get("tier") or "")))
     for ticket in result.tickets:
         where = f"ticket {ticket.local_ref!r}"
+        if (eligible_dev_tiers is not None and ticket.coding_tool
+                and ticket.coding_tool.value not in eligible_dev_tiers):
+            errors.append(
+                f"{where}: {ticket.coding_tool.value} is administratively inactive. "
+                f"Choose from {', '.join(sorted(eligible_dev_tiers))} "
+                "and justify the selected tier.")
         if ticket.research is not None:
             for brief in ticket.research.brief_ids:
                 if brief not in research_briefs:

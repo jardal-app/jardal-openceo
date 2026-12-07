@@ -28,6 +28,7 @@ from objectives.engine import (
     ObjectiveEnv,
     convert_ticket,
     plan_objective,
+    plan_pedido,
 )
 
 
@@ -151,6 +152,44 @@ def _dev_ticket(local_ref: str, title: str, tier: str = "tier_b",
 
 
 class PlannerCycleTests(unittest.IsolatedAsyncioTestCase):
+    async def test_flexible_planning_retries_an_inactive_tier(self) -> None:
+        repo = _scratch_repo(self)
+        payload = {"objective_status": "active", "state_summary": "ledger fix"}
+        premium = _dev_ticket("a", "Reconcile debits", tier="tier_a")
+        fallback = _dev_ticket("a", "Reconcile debits", tier_reason="Tier A is inactive")
+        env, planner, created, _ = _planner_env(self, repo, [
+            {**payload, "tickets": [premium]},
+            {**payload, "tickets": [fallback]},
+        ])
+        env.planner_cfg.update(active_tiers_only=True, tier_holds={
+            "tier_s": "Claude inactive", "tier_a": "Claude inactive",
+        })
+        env.project_routing = {"money_sensitive": True}
+        await convert_ticket(env, {
+            "task_id": "parent", "title": "Fix the ledger", "project": "proj",
+        }, "OBJECTIVE_NEEDED", "")
+
+        self.assertIn("Select DEV coding_tool only from: tier_b, tier_c", planner.prompts[0])
+        self.assertIn("tier_a is administratively inactive", planner.prompts[1])
+        self.assertEqual([child["coding_tool"] for child in created], ["tier_b"])
+
+    async def test_strict_pedido_keeps_the_technical_tier(self) -> None:
+        repo = _scratch_repo(self)
+        env, planner, _, patches = _planner_env(self, repo, [{
+            "objective_status": "active",
+            "state_summary": "ledger investigation",
+            "tickets": [_dev_ticket("a", "Reconcile debits", tier="tier_a")],
+        }])
+        env.planner_cfg["tier_holds"] = {"tier_a": "Claude inactive"}
+
+        result = await plan_pedido(env, {
+            "task_id": "pedido", "title": "Fix the ledger", "project": "proj",
+        })
+
+        self.assertTrue(result["ok"])
+        self.assertEqual(patches["pedido"]["coding_tool"], "tier_a")
+        self.assertIn("waits for its reactivation", planner.prompts[0])
+
     async def test_convert_creates_children_through_planner(self) -> None:
         repo = _scratch_repo(self)
         payload = {

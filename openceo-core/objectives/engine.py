@@ -1446,6 +1446,7 @@ def _planner_prompt(
     notes: Sequence[str] = (),
     group_ref: str = "",
     research_md: str = "",
+    dev_availability: str = "",
 ) -> str:
     """Planner prompt: bounded state + JSON contract (self-contained).
 
@@ -1668,6 +1669,8 @@ def _planner_prompt(
     ])
     if (routing_guide or "").strip():
         lines.extend(["", routing_guide.strip()])
+    if dev_availability:
+        lines.extend(["", dev_availability])
     if (spend_guide or "").strip():
         lines.extend(["", spend_guide.strip()])
     if (principles_guide or "").strip():
@@ -2283,6 +2286,7 @@ async def _plan_objective_inner(
         superseded=superseded_returns(objective, tickets),
         notes=notes,
         research_md="\n".join(research_lines),
+        dev_availability=planner_mod.dev_tier_prompt(planner_cfg),
         group_ref=str(objective.get("erp_group_ref") or ""))
     timeout_s = int(planner_cfg.get("timeout_minutes", 15)) * 60
     errors: list[str] = []
@@ -2328,6 +2332,7 @@ async def _plan_objective_inner(
                     research_briefs=research_briefs,
                     pending_research=[str(item.get("task_id")) for item in open_tickets
                                       if _is_research(item)],
+                    eligible_dev_tiers=planner_mod.eligible_dev_tiers(planner_cfg),
                 )
                 if not errors:
                     result = candidate
@@ -2376,6 +2381,7 @@ def _pedido_prompt(
     principles_guide: str = "",
     mission_guide: str = "",
     agent_return: Mapping[str, Any] | None = None,
+    dev_availability: str = "",
 ) -> str:
     """Planner prompt for one pedido (self-contained decision contract)."""
     from mechanic.handoff import handoff_prompt
@@ -2449,6 +2455,8 @@ def _pedido_prompt(
     ])
     if (routing_guide or "").strip():
         lines.extend(["", routing_guide.strip()])
+    if dev_availability:
+        lines.extend(["", dev_availability])
     if (spend_guide or "").strip():
         lines.extend(["", spend_guide.strip()])
     if (principles_guide or "").strip():
@@ -2724,6 +2732,7 @@ async def _plan_pedido_inner(
         spend_guide=spend_mod.spend_guide_section(env.mandate),
         principles_guide=principles_prompt_section(env.mandate),
         mission_guide=await _mission_guide_section(env, ticket),
+        dev_availability=planner_mod.dev_tier_prompt(planner_cfg),
         agent_return=return_from)
     timeout_s = int(planner_cfg.get("timeout_minutes", 15)) * 60
     errors: list[str] = []
@@ -2758,6 +2767,7 @@ async def _plan_pedido_inner(
                     horizon=[1, 1],
                     skills=skill_map,
                     playbooks=_planner_playbooks()[1],
+                    eligible_dev_tiers=planner_mod.eligible_dev_tiers(planner_cfg),
                 )
                 errors.extend(_pedido_extra_errors(candidate))
                 if not errors:
@@ -3229,6 +3239,7 @@ async def apply_approved_plan(
         skills=skill_map,
         playbooks=_planner_playbooks()[1],
         unreleasable=_dependency_guard(objective, tickets),
+        eligible_dev_tiers=planner_mod.eligible_dev_tiers(env.planner_cfg),
     )
     if errors:
         await env.objectives.patch_objective(
@@ -4881,6 +4892,15 @@ async def _run_routed_reviewer(
         slot=slot, previous=previous)
 
 
+def _objective_fix_tier(env: ObjectiveEnv, preferred: str) -> str:
+    eligible = planner_mod.eligible_dev_tiers(env.planner_cfg)
+    tiers = [tier.value for tier in planner_mod.DevTier]
+    if not eligible or preferred in eligible or preferred not in tiers:
+        return preferred
+    preferred_rank = tiers.index(preferred)
+    return min(eligible, key=lambda tier: abs(tiers.index(tier) - preferred_rank))
+
+
 def _visual_fix_ticket(
     env: ObjectiveEnv,
     objective: Mapping[str, Any],
@@ -4913,7 +4933,7 @@ def _visual_fix_ticket(
             "revisión final",
             "puerta ui_gate en verde",
         ],
-        "coding_tool": tiers.get("default", "tier_c"),
+        "coding_tool": _objective_fix_tier(env, tiers.get("default", "tier_c")),
         "agent_hint": "dev",
         "params": {
             "target_agent": "dev",
@@ -5695,7 +5715,7 @@ def _closure_fix_ticket(
         "acceptance": [
             "reproducir el problema; si no se reproduce, cerrar como no válido",
         ],
-        "coding_tool": tier,
+        "coding_tool": _objective_fix_tier(env, tier),
         # Same minimum delivery contract as planner children
         # (TASK-2026-00173): without it the fixed child parks the next
         # final review in data_gaps, and misroutes as non-dev.

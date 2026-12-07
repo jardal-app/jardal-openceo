@@ -10,6 +10,8 @@ if str(CORE_DIR) not in sys.path:
     sys.path.insert(0, str(CORE_DIR))
 
 from config_loader import ConfigLoader
+from objectives.planner_models import eligible_dev_tiers
+from objectives.service import objectives_wiring_config
 from router import CEORouter
 from settings import Settings
 from state import AgentName
@@ -63,6 +65,19 @@ class RouterExplicitTests(unittest.TestCase):
 
 
 class RoutingConfigLoaderTests(unittest.TestCase):
+    def test_account_pause_and_flexibility_are_independent(self) -> None:
+        settings = Settings(
+            _env_file=None, DEV_INACTIVE_ACCOUNTS="claudej",
+            OBJECTIVE_PLANNER_FLEXIBLE_PROJECTS="jardal-job-hunter",
+        )
+        loader = ConfigLoader(settings)
+        strict = objectives_wiring_config(loader.load_project(None))["planner_cfg"]
+        flexible = objectives_wiring_config(loader.load_project("jardal-job-hunter"))["planner_cfg"]
+        self.assertEqual(set(strict["tier_holds"]), {"tier_s", "tier_a"})
+        self.assertEqual(strict["tier_holds"], flexible["tier_holds"])
+        self.assertIsNone(eligible_dev_tiers(strict))
+        self.assertEqual(eligible_dev_tiers(flexible), ("tier_b", "tier_c"))
+
     def test_project_defaults_carry_no_routing_block(self) -> None:
         # Deliberate contract change (TASK-2026-00204): the keyword
         # routing block (triggers/patterns/default_agent/llm_fallback)

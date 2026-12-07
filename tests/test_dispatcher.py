@@ -236,6 +236,7 @@ def _dispatcher(
     monitor: _FakeMonitor | None = None,
     settings: SimpleNamespace | None = None,
     repo_for_project=None,
+    tier_holds=None,
 ) -> Dispatcher:
     async def launcher(task_id: str) -> None:
         launched.append(task_id)
@@ -247,6 +248,7 @@ def _dispatcher(
         rate_monitor=monitor if monitor is not None else _FakeMonitor(),
         launcher=launcher,
         repo_for_project=repo_for_project,
+        tier_holds=tier_holds,
     )
 
 
@@ -793,6 +795,27 @@ class ReserveTests(unittest.IsolatedAsyncioTestCase):
 
 
 class RoutingTests(unittest.IsolatedAsyncioTestCase):
+    async def test_inactive_tier_waits_for_reactivation_and_then_checks_quota(self) -> None:
+        repo = _FakeRepo([_ticket("premium", coding_tool="tier_a")])
+        service = _FakeService(repo)
+        launched: list[str] = []
+        monitor = _FakeMonitor(verdict=(False, _NOW + timedelta(hours=5), WAIT_QUOTA))
+
+        paused = _dispatcher(repo, service, launched, monitor,
+                             tier_holds={"tier_a": "account inactive"})
+        first = await paused.dispatch_cycle(now=_NOW)
+        self.assertEqual(repo.tasks["premium"]["status"], "queued")
+        self.assertEqual(repo.tasks["premium"]["coding_tool"], "tier_a")
+        self.assertTrue(repo.tasks["premium"]["waiting_reason"].startswith("tier_inactive:"))
+        self.assertIsNone(first["backup_at"])
+        self.assertEqual(monitor.calls, [])
+
+        active = _dispatcher(repo, service, launched, monitor)
+        await active.dispatch_cycle(now=_NOW)
+        self.assertEqual(monitor.calls, ["premium"])
+        self.assertEqual(repo.tasks["premium"]["waiting_reason"], WAIT_QUOTA)
+        self.assertEqual(repo.tasks["premium"]["resume_at"], _NOW + timedelta(hours=5))
+
     async def test_parked_non_dev_child_launches_without_assigning_a_tier(self) -> None:
         repo = _FakeRepo([
             _ticket("bootstrap", objective_id="OBJ-1", coding_tool=None,

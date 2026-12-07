@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, Any
 
 import yaml
 
+from agents.dev.routing import dev_tier_holds
 from catalog import Catalog, load_catalog, planner_registry_view
 from settings import Settings
 
@@ -71,14 +72,25 @@ class ConfigLoader:
         return self._resolve_projects_root()
 
     def load_project(self, project: str | None) -> dict[str, Any]:
-        if not project:
-            return self._merge_with_defaults("", {})
-        cfg_path = self._resolve_projects_root() / project / "project.yaml"
-        if cfg_path.exists():
-            with cfg_path.open("r", encoding="utf-8") as fh:
-                data = yaml.safe_load(fh) or {}
-            return self._merge_with_defaults(project, data)
-        return self._merge_with_defaults(project, {})
+        data = {}
+        if project:
+            cfg_path = self._resolve_projects_root() / project / "project.yaml"
+            if cfg_path.exists():
+                with cfg_path.open("r", encoding="utf-8") as fh:
+                    data = yaml.safe_load(fh) or {}
+        config = self._merge_with_defaults(project or "", data)
+        dev = config.get("dev")
+        if isinstance(dev, dict):
+            dev["tier_holds"] = dev_tier_holds(
+                dev, self._settings.DEV_INACTIVE_ACCOUNTS, self._settings.DEV_PAUSED_TIERS)
+            dev["inactive_accounts"] = self._settings.DEV_INACTIVE_ACCOUNTS
+        planner = config.get("objective_planner")
+        if isinstance(planner, dict):
+            flexible_projects = {
+                name.strip() for name in self._settings.OBJECTIVE_PLANNER_FLEXIBLE_PROJECTS.split(",")
+            }
+            planner["active_tiers_only"] = bool(project and project in flexible_projects)
+        return config
 
     def validate_project(self, project: str | None) -> list[str]:
         """Check raw project.yaml for obsolete or misplaced keys.

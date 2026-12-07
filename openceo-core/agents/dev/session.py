@@ -24,8 +24,8 @@ from .builder_contract import (
 from .review_links import ReviewLinksExtraction, apply_review_links_to_params, extract_review_links
 from .review_policy import (REVIEW_OFF, resolve_review, review_wait_reason,
                             stamp_effective_review)
-from .routing import (ROUTING_MISSING_REASON, TIER_C_CHAIN, RoutingDecision,
-                      resolve_coding_tool, select_tier_c_link)
+from .routing import (ROUTING_MISSING_REASON, RoutingDecision, active_tier_c_chain,
+                      resolve_coding_tool, select_tier_c_link, tier_hold_reason)
 from .production_deploy import normalize_deploy, run_production_step
 from .tier_oracle import (
     DEFAULT_ORACLE_TIMEOUT_MINUTES,
@@ -558,6 +558,12 @@ class DevSessionManager:
                 waiting_reason=f"{CONFIG_INVALID_REASON}: {'; '.join(config_errors)}",
                 params=task.get("params") if isinstance(task.get("params"), dict) else None,
             )
+
+        tier_hold = tier_hold_reason(
+            decision.tool, (project_config.get("dev") or {}).get("tier_holds") or {})
+        if tier_hold is not None:
+            return DevExecutionOutput(status=TaskStatus.QUEUED, waiting_reason=tier_hold,
+                                      coding_tool=decision.tool)
 
         # Per-ticket review switch (00249): resolve before any lock or
         # execution. Invalid input and S+off wait with a typed reason;
@@ -3473,7 +3479,10 @@ class DevSessionManager:
             )
         if tool == CodingTool.TIER_C:
             tier_c = tiers_cfg.get("tier_c", {}) or {}
-            chain = [str(link) for link in tier_c.get("chain", TIER_C_CHAIN) if str(link)]
+            inactive = {
+                entry.strip().lower() for entry in (dev_cfg.get("inactive_accounts") or "").split(",")
+            }
+            chain = active_tier_c_chain(tier_c, inactive)
             availability = await self._tier_c_availability(chain, tier_c)
             link = select_tier_c_link(availability, chain)
             link_cfg = tier_c.get(link, {}) or {}
