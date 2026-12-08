@@ -974,7 +974,11 @@ class DevSessionManager:
             )
         checkpoint = (task.get("params") or {}).get("dev_checkpoint")
         if isinstance(checkpoint, dict):
-            return self._restore_simple_checkpoint(repo, checkpoint, task)
+            restored = self._restore_simple_checkpoint(repo, checkpoint, task)
+            if restored is not None:
+                return restored
+            # Unrecoverable checkpoint (#1159): the stale record is dropped
+            # and the survivor set aside; fall through to a fresh branch.
         repos = project_config.get("project", {}).get("repos", []) or []
         base = str((repos[0].get("branch_base") if repos else None) or "main")
         ref = self._simple_ref(task)
@@ -1207,27 +1211,74 @@ class DevSessionManager:
 
     def _restore_simple_checkpoint(
         self, repo: Path, checkpoint: dict[str, Any], task: dict[str, Any],
-    ) -> _SimpleBranch | DevExecutionOutput:
+    ) -> _SimpleBranch | None:
+        """Restore the checkpoint branch, or set it aside and rebuild.
+
+        Returns the restored branch, or None when the checkpoint is
+        unrecoverable (branch missing, tip moved, checkout refused): the
+        stale record is dropped from the task params, the surviving
+        branch — if any — is set aside as kept-work without trusting its
+        content, and the caller opens a fresh work branch as if there
+        were no checkpoint. Scratch loss degrades to a rebuild, never
+        to a wait without resume (#1159).
+        """
         branch = str(checkpoint.get("branch") or "")
         expected = str(checkpoint.get("head_sha") or "")
         tip = self._simple_git(repo, "rev-parse", "--verify", f"refs/heads/{branch}").stdout.strip()
-        if (not branch or not expected or tip != expected
-                or self._simple_git(repo, "checkout", "-q", branch).returncode != 0):
-            return DevExecutionOutput(
-                status=TaskStatus.WAITING,
-                waiting_reason="config: execution checkpoint branch is unavailable or changed",
-                params=dict(task.get("params") or {}))
-        scratch = repo / ".openceo"
-        scratch.mkdir(exist_ok=True)
-        for name, content in (checkpoint.get("artifacts") or {}).items():
-            if name == "HANDOFF.md":
-                (scratch / name).write_text(str(content), encoding="utf-8")
-        return _SimpleBranch(
-            repo=repo, branch=branch, base=str(checkpoint["base"]),
-            base_sha=str(checkpoint["base_sha"]), ref=str(checkpoint["ref"]),
-            oracle_frozen=checkpoint.get("oracle_frozen"),
-            oracle_baseline_red=str(checkpoint.get("oracle_baseline_red") or ""),
-            build_done=bool(checkpoint.get("build_done")))
+        if (branch and expected and tip == expected
+                and self._simple_git(repo, "checkout", "-q", branch).returncode == 0):
+            scratch = repo / ".openceo"
+            scratch.mkdir(exist_ok=True)
+            for name, content in (checkpoint.get("artifacts") or {}).items():
+                if name == "HANDOFF.md":
+                    (scratch / name).write_text(str(content), encoding="utf-8")
+            return _SimpleBranch(
+                repo=repo, branch=branch, base=str(checkpoint["base"]),
+                base_sha=str(checkpoint["base_sha"]), ref=str(checkpoint["ref"]),
+                oracle_frozen=checkpoint.get("oracle_frozen"),
+                oracle_baseline_red=str(checkpoint.get("oracle_baseline_red") or ""),
+                build_done=bool(checkpoint.get("build_done")))
+        self._set_aside_stale_checkpoint(repo, checkpoint, task, tip)
+        return None
+
+    def _set_aside_stale_checkpoint(
+        self, repo: Path, checkpoint: dict[str, Any], task: dict[str, Any],
+        tip: str,
+    ) -> None:
+        """Drop a stale checkpoint; keep its survivor as kept-work (#1159).
+
+        The branch (when it still exists) is preserved via
+        :meth:`_keep_candidate` under ``stale-checkpoint/`` and then
+        moved out of the way, so nothing is deleted silently; when there
+        is nothing to keep the stale record is just dropped. Either way
+        the task params lose ``dev_checkpoint``, so the fresh branch
+        below (and any wait it parks) cannot loop back into this restore.
+        """
+        params = task.get("params")
+        if isinstance(params, dict):
+            params.pop("dev_checkpoint", None)
+        branch = str(checkpoint.get("branch") or "")
+        if not branch or not tip:
+            return
+        survivor = _SimpleBranch(
+            repo=repo, branch=branch,
+            base=str(checkpoint.get("base") or "main"),
+            base_sha=str(checkpoint.get("base_sha") or ""),
+            ref=str(checkpoint.get("ref") or self._simple_ref(task)))
+        kept = self._keep_candidate(survivor, "stale-checkpoint")
+        if isinstance(params, dict):
+            params.pop("kept_work", None)
+            if kept is not None:
+                params["kept_work"] = kept
+        if kept is not None or tip == survivor.base_sha:
+            # Kept (or empty: nothing beyond the base to lose): move the
+            # survivor out of the way.
+            self._drop_simple_branch(survivor)
+        else:
+            # The keep failed on a non-empty tip: leave the branch
+            # untouched — never deleted silently.
+            logger.warning("stale checkpoint branch %s kept in place "
+                           "(keep failed)", branch)
 
     def _simple_diff_sizes(
         self, branch: _SimpleBranch, exclude: list[str],
