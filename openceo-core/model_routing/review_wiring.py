@@ -8,11 +8,10 @@ by default with ``four_distinct`` and ``reuse_top_two`` configurable
 model over the same snapshot and prompt (§11.6); every valid report
 carries an extended receipt (§11.7).
 
-Free slots are dynamic-only (TASK-2026-00428): the pair comes from
-the frozen ``free-review`` ranking, else from a degraded order built
-over the live catalog, else the round degrades to the static
-non-free pool (``routing`` None, reviewers still run) instead of
-serving a stale hand-curated list or blocking. Paid OpenCode entries
+Free slots are dynamic-only (TASK-2026-00428). The frozen ``free-review``
+ranking or live catalog supplies up to two distinct free families.
+The configured reviewers can supply the rest of the quorum when free
+capacity is partial or absent. Paid OpenCode entries
 (``cascade_only``) are not free slots and always survive the merge.
 Non-free slots (dsh, claudep, gemini, muse-review) never change.
 
@@ -768,24 +767,29 @@ def pick_pair(
     exclude_families: frozenset[str] | set[str] = frozenset(),
 ) -> tuple[Candidate, Candidate]:
     """Two best servable candidates of distinct families (TASK-2026-00319)."""
-    excluded = frozenset(exclude_families)
-    try:
-        first = get_next_candidate(
-            list(candidates), store, exclusions=Exclusions(families=excluded))
-    except NoEligibleCandidate as exc:
-        raise NoReviewPair(
-            f"no servable {FREE_REVIEW_PROFILE} model outside "
-            f"{sorted(excluded) or 'nothing'}") from exc
-    try:
-        second = get_next_candidate(
-            list(candidates), store, exclusions=Exclusions(
-                families=excluded | {first.family_id},
-                canonicals=frozenset({first.canonical_model_id}),
-                deployments=frozenset({first.deployment_id})))
-    except NoEligibleCandidate as exc:
+    first, second = _pick_round1(candidates, store, exclude_families)
+    if second is None:
         raise NoReviewPair(
             f"no second {FREE_REVIEW_PROFILE} family distinct from "
-            f"{first.family_id}") from exc
+            f"{first.family_id}")
+    return first, second
+
+
+def _pick_round1(
+    candidates: Sequence[Candidate],
+    store: AvailabilityStore,
+    exclude_families: frozenset[str] | set[str],
+) -> tuple[Candidate, Candidate | None]:
+    excluded = frozenset(exclude_families)
+    first = _gated(candidates, store, Exclusions(families=excluded))
+    if first is None:
+        raise NoReviewPair(
+            f"no servable {FREE_REVIEW_PROFILE} model outside "
+            f"{sorted(excluded) or 'nothing'}")
+    second = _novel(
+        candidates, store, set(excluded) | {first.family_id},
+        skip_canonicals={first.canonical_model_id},
+        skip_deployments={first.deployment_id})
     return first, second
 
 
@@ -1294,17 +1298,9 @@ def assemble_review_pool(
 ) -> Assembly:
     """Pool plus routing for one dev-review round.
 
-    Ranking-fed when the switch is on and the frozen snapshot yields
-    a pair: free static entries give way to ``free-review-1/2`` while
-    paid OpenCode entries survive. Without a usable snapshot the pair
-    comes from a degraded order over the live catalog; with no free
-    candidate anywhere the round degrades to the static non-free pool
-    (``routing`` None, like the reservation-conflict path) instead of
-    serving a stale list or blocking. Round 2 takes ``r1`` and the
-    configured §11.3 policy; only ``four_distinct`` without a
-    four-family plan raises. With a catalog next to the rankings the
-    pair comes from the native_first list (group A then group B);
-    without one the legacy ranking order still serves.
+    The frozen snapshot or live catalog supplies up to two free slots.
+    With no eligible target the round uses the configured non-free pool.
+    Round 2 with ``r1`` follows the configured §11.3 policy.
     """
     settings = free_router_settings(review_cfg)
     static = _marked_static(raw_pool)
@@ -1363,24 +1359,27 @@ def assemble_review_pool(
         return Assembly(raw_pool=_drop_free_opencode(static), routing=None)
     try:
         if r1 is None:
-            first_pick, second_pick = pick_pair(
-                candidates, store, exclude_families=static_fams)
-            pair = (first_pick, second_pick)
-            prefer = (first_pick.family_id, second_pick.family_id)
+            pair = _pick_round1(candidates, store, static_fams)
         else:
             pair = select_round2_pair(
                 policy=settings["round2_policy"], r1=r1,
                 candidates=candidates, store=store,
                 exclude_families=frozenset({builder_family.strip().lower()}))
-            prefer = tuple(item.family_id for item in pair if item is not None)
-    except RoundBlocked:
-        store.close()
-        raise
-    except ReviewRoutingError as exc:
+    except NoReviewPair as exc:
         write_audit_event(store, run_id, "review_pair_unavailable", str(exc)[:200])
         store.close()
-        raise RoundBlocked(f"no servable free pair: {exc}") from exc
+        if r1 is not None and settings["round2_policy"] == "four_distinct":
+            raise RoundBlocked(str(exc)) from exc
+        logger.warning("free-router no eligible free slots, non-free pool: %s", exc)
+        return Assembly(raw_pool=_drop_free_opencode(static), routing=None)
+    except ReviewRoutingError:
+        store.close()
+        raise
     picked = [item for item in pair if item is not None]
+    if len(picked) == 1:
+        detail = f"r{round}: only {picked[0].family_id} eligible in free-review"
+        write_audit_event(store, run_id, "review_pair_partial", detail[:200])
+        logger.info("free-router partial review pool: %s", detail)
     labels = REVIEW_SLOT_LABELS[: len(picked)]
     for label in labels:
         release_reservation(store, run_id, round, label)
@@ -1428,7 +1427,8 @@ def assemble_review_pool(
         store, run_id, "review_round_assembled",
         f"r{round}: {', '.join(f'{label}={item.deployment_id}' for label, item in zip(labels, picked))} "
         f"({snapshot.file_sha256[:19]})")
-    return Assembly(raw_pool=merged, routing=routing, prefer_families=prefer)
+    return Assembly(raw_pool=merged, routing=routing,
+                    prefer_families=tuple(item.family_id for item in picked))
 
 
 def sync_executor_pool(executor: Any, raw_pool: Sequence[Mapping[str, Any]]) -> None:

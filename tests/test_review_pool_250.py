@@ -223,8 +223,8 @@ class RealPoolTests(unittest.TestCase):
         self.assertEqual(slot["account"], "agyd")
         self.assertNotIn("command", slot)
         self.assertEqual(slot["headless_args"],
-                         ["--model", "gemini-3.8-flash-high", "--print"])
-        self.assertEqual(slot["model"], "gemini-3.8-flash-high")
+                         ["--model", "gemini-4-hydrogen-high", "--print"])
+        self.assertEqual(slot["model"], "gemini-4-hydrogen-high")
         self.assertEqual(slot["account_pool"], ["agyd", "agyj", "agy2"])
 
     def test_no_static_free_slots_only_dynamic_pair(self) -> None:

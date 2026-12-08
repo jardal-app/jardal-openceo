@@ -539,7 +539,7 @@ class AssemblyTests(unittest.TestCase):
                     any(event == "review_pair_unavailable"
                         for _, event, _ in audit))
 
-    def test_no_pair_blocks_loud_with_audit(self):
+    def test_one_free_family_keeps_a_routed_slot_and_configured_reviewers(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             with patch.dict(os.environ, {"XDG_CONFIG_HOME": str(base / "cfg"),
@@ -547,17 +547,38 @@ class AssemblyTests(unittest.TestCase):
                 (base / "cfg").mkdir()
                 (base / "st").mkdir()
                 _write_rankings(base, _order_abc()[:1])
-                with self.assertRaises(wiring.RoundBlocked):
-                    self._assemble(base, _static_pool())
-                probe = AvailabilityStore(
-                    base / "st" / "free-router" / "availability.sqlite")
+                assembly = self._assemble(base, _static_pool())
+                routing = assembly.routing
+                assert routing is not None
                 try:
-                    audit = probe.audit_since("run-t04", 0.0)
+                    labels = {entry["label"] for entry in assembly.raw_pool}
+                    self.assertIn("gemini", labels)
+                    self.assertIn("muse-review", labels)
+                    self.assertNotIn("free-review-2", labels)
+                    self.assertEqual(routing.labels, ("free-review-1",))
+                    held = routing.store.reservations("run-t04", "1")
+                    self.assertEqual([item.family_id for item in held], ["alpha"])
+                    audit = routing.store.audit_since("run-t04", 0.0)
+                    self.assertTrue(any(event == "review_pair_partial"
+                                        for _, event, _ in audit))
                 finally:
-                    probe.close()
-                self.assertTrue(
-                    any(event == "review_pair_unavailable"
-                        for _, event, _ in audit))
+                    routing.close()
+
+    def test_all_ranked_families_unavailable_uses_configured_reviewers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            with patch.dict(os.environ, {"XDG_CONFIG_HOME": str(base / "cfg"),
+                                         "XDG_STATE_HOME": str(base / "st")}):
+                _write_rankings(base, _order_abc()[:1])
+                store = AvailabilityStore()
+                try:
+                    store.set_cooldown("opencode/model-a-free", "quota", seconds=600)
+                finally:
+                    store.close()
+                assembly = self._assemble(base, _static_pool())
+                self.assertIsNone(assembly.routing)
+                labels = {entry["label"] for entry in assembly.raw_pool}
+                self.assertEqual(labels, {"dsh", "claudep", "gemini", "muse-review"})
 
     def test_reserve_conflict_serves_nonfree_pool(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1531,6 +1552,28 @@ class SimpleRoundTests(unittest.IsolatedAsyncioTestCase):
                      if "free-review" in call])
                 self.assertIn("review:gemini", reviewers.calls)
 
+    async def test_single_free_family_reviews_with_agy_in_first_wave(self):
+        from agents.dev.session import REVIEW_ROUND_PARAMS_KEY
+        from config_loader import ConfigLoader
+        from state import TaskStatus
+
+        config = ConfigLoader._merge_with_defaults("test", {})["review"]
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            with patch.dict(os.environ,
+                            {"XDG_CONFIG_HOME": str(base / "cfg"),
+                             "XDG_STATE_HOME": str(base / "st")}):
+                _write_rankings(base, _order_abc()[:1])
+                reviewers = _SequencedReviewers()
+                output, _, _ = await self._run(
+                    config["reviewers"], reviewers, review_cfg=config["review"])
+                self.assertEqual(output.status, TaskStatus.COMPLETED)
+                self.assertCountEqual(reviewers.calls,
+                                      ["review:free-review-1", "review:gemini"])
+                reports = output.params[REVIEW_ROUND_PARAMS_KEY]["reports"]
+                self.assertCountEqual([report["slot"] for report in reports],
+                                      ["free-review-1", "gemini"])
+
     async def test_switch_off_serves_nonfree_waves(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
@@ -1939,7 +1982,7 @@ class TierSRoundTests(unittest.IsolatedAsyncioTestCase):
                     {item["canonical_model_id"] for item in receipts},
                     {"org/model-a", "org/model-b"})
 
-    async def test_t07_no_pair_parks_loud(self):
+    async def test_t07_single_free_family_reviews_in_both_rounds(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             with patch.dict(os.environ,
@@ -1949,18 +1992,10 @@ class TierSRoundTests(unittest.IsolatedAsyncioTestCase):
                 (base / "st").mkdir()
                 _write_rankings(base, _order_abc()[:1])
                 outcome, ctx, fake, _ = await self._rounds()
-                self.assertEqual(outcome.status, "waiting")
-                self.assertEqual(outcome.reason, "config")
-                self.assertIn("no servable free pair", outcome.detail)
-                probe = AvailabilityStore(
-                    base / "st" / "free-router" / "availability.sqlite")
-                try:
-                    audit = probe.audit_since("run-s1", 0.0)
-                finally:
-                    probe.close()
-                self.assertTrue(
-                    any(event == "review_pair_unavailable"
-                        for _, event, _ in audit))
+                self.assertIsNone(outcome)
+                self.assertEqual(len(ctx.rounds), 2)
+                self.assertEqual(fake.calls.count("review:free-review-1"), 2)
+                self.assertEqual(fake.calls.count("review:free-review-2"), 0)
 
     async def test_t08_r2_reviews_corrected_state(self):
         def _fix(prompt, workdir):

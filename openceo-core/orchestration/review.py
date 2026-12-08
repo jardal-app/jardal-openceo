@@ -909,6 +909,10 @@ async def run_quorum_round(
     pool = premium_slots(
         pool, enabled and bool((cascade or {}).get("premium")))
     if enabled:
+        unmetered = tuple(slot for slot in plan.reviewers
+                          if slot.cost_tier != "metered")
+        if len(unmetered) >= quorum:
+            plan = replace(plan, reviewers=unmetered)
         guard = CascadeGuard(cascade)
         spend = CascadeSpendState()
         inner = run_one

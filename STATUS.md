@@ -2,6 +2,10 @@
 
 Resumen operativo corto del estado real del repo.
 
+## 2026-12-08 — Revisión con capacidad gratuita parcial (TASK-2026-01112)
+
+El ensamblador conserva la familia gratuita disponible y deja que AGY y la cascada de revisión cubran el quórum. Si la primera tanda ya cubre el quórum con revisores gratuitos o propios, el cupo de pago queda para recuperación. El revisor de AGY usa Gemini 4 Hydrogen High.
+
 ## 2026-12-07 — Disponibilidad operativa de tiers DEV (TASK-2026-01074)
 
 El planner de objetivos y pedidos usa la disponibilidad administrativa. La configuración del host declara `DEV_INACTIVE_ACCOUNTS`, `DEV_PAUSED_TIERS` y los proyectos con flexibilidad en `OBJECTIVE_PLANNER_FLEXIBLE_PROJECTS`. El despacho conserva el tier de los tickets en espera y aplica la cuota al reactivar su ejecución.
