@@ -4963,7 +4963,7 @@ async def pm_extract_tickets(
         title=interview.splitlines()[0][:120] if interview else "Pedido",
         description=interview,
         priority=TaskPriority.MEDIUM,
-        autorun=bool(payload.get("autorun", False)),
+        autorun=bool(payload.get("autorun", True)),
     ))
     return {
         "task_id": task.get("task_id"),

@@ -11,7 +11,7 @@ import sys
 import unittest
 from pathlib import Path
 from typing import Any
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import yaml
 
@@ -766,6 +766,76 @@ class BoxAcceptanceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             await self._names("readonly"),
             {"openceo_search_tickets", "openceo_get_ticket"})
+
+
+@unittest.skipUnless(FAST_MCP_AVAILABLE, "FastMCP is required")
+class CreationAutorunDefaultTests(unittest.IsolatedAsyncioTestCase):
+    """Creation entries run by default (Owner order 2026-12-11).
+
+    Omitting ``autorun`` must admit the ticket to the dispatcher; only an
+    explicit ``autorun=false`` parks it. A parked-by-default pedido never
+    reaches the planner, so the engine stalls silent (TASK-2026-01114).
+    """
+
+    async def _client(self, service: Any) -> Any:
+        from fastmcp import Client, FastMCP
+
+        from mcp_server import _register_openceo_tools
+
+        server: Any = FastMCP("autorun-default-test")
+        _register_openceo_tools(server, _settings(), service, None)
+        return Client(server)
+
+    def _service(self, created: list[Any]) -> Any:
+        async def fake_create(payload: Any) -> dict[str, Any]:
+            created.append(payload)
+            return {"task_id": f"task-{len(created)}"}
+
+        service = MagicMock()
+        service.create_task = AsyncMock(side_effect=fake_create)
+        service.get_task = AsyncMock(return_value=None)
+        return service
+
+    async def test_create_ticket_runs_by_default(self) -> None:
+        created: list[Any] = []
+        async with await self._client(self._service(created)) as client:
+            result = await client.call_tool(
+                "openceo_create_ticket", {"title": "run me"})
+        self.assertTrue(result.data["ok"])
+        self.assertEqual(len(created), 1)
+        self.assertIs(created[0].autorun, True)
+
+    async def test_create_ticket_explicit_false_still_parks(self) -> None:
+        created: list[Any] = []
+        async with await self._client(self._service(created)) as client:
+            result = await client.call_tool(
+                "openceo_create_ticket",
+                {"title": "park me", "autorun": False})
+        self.assertTrue(result.data["ok"])
+        self.assertEqual(len(created), 1)
+        self.assertIs(created[0].autorun, False)
+
+    async def test_batch_runs_by_default(self) -> None:
+        created: list[Any] = []
+        async with await self._client(self._service(created)) as client:
+            result = await client.call_tool(
+                "openceo_create_tickets_batch",
+                {"tickets": '[{"title": "a"}, {"title": "b"}]'})
+        self.assertTrue(result.data["ok"])
+        self.assertEqual(len(created), 2)
+        self.assertIs(created[0].autorun, True)
+        self.assertIs(created[1].autorun, True)
+
+    async def test_pm_batch_runs_by_default(self) -> None:
+        created: list[Any] = []
+        async with await self._client(self._service(created)) as client:
+            result = await client.call_tool(
+                "openceo_create_pm_tickets_batch",
+                {"project": "proj", "source_id": "parent-1",
+                 "tickets": '[{"title": "a"}]'})
+        self.assertTrue(result.data["ok"])
+        self.assertEqual(len(created), 1)
+        self.assertIs(created[0].autorun, True)
 
 
 if __name__ == "__main__":

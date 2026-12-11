@@ -151,6 +151,31 @@ class PmExtractPedidoTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("target_agent", (pedido.params or {}))
         self.assertEqual(answer["task_id"], "task-1")
 
+    async def test_extract_runs_by_default(self) -> None:
+        import main
+        from state import TaskCreateRequest
+
+        created: list[Any] = []
+
+        async def fake_create(payload: TaskCreateRequest) -> dict[str, Any]:
+            created.append(payload)
+            return {"task_id": "task-1", "status": "queued"}
+
+        fake_service = MagicMock()
+        fake_service.create_task = AsyncMock(side_effect=fake_create)
+        fake_loader = MagicMock()
+        fake_loader.has_project.return_value = True
+        user = MagicMock()
+        with unittest.mock.patch.object(main, "task_service",
+                                        fake_service), \
+                unittest.mock.patch.object(main, "config_loader",
+                                           fake_loader):
+            await main.pm_extract_tickets(
+                {"project": "proj", "interview": "Build a store"},
+                user)
+        self.assertEqual(len(created), 1)
+        self.assertIs(created[0].autorun, True)
+
     async def test_extract_rejects_missing_fields(self) -> None:
         import main
         from fastapi import HTTPException

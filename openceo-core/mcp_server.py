@@ -538,7 +538,7 @@ def _register_openceo_tools(
         external_url: str | None = None,
         coding_tool: Literal["tier_s", "tier_a", "tier_b", "tier_c"] | None = None,
         review: Literal["on", "off"] | None = None,
-        autorun: bool = False,
+        autorun: bool = True,
         parent_task: str | None = None,
         depends_on: list[str] | None = None,
     ) -> dict[str, Any]:
@@ -563,7 +563,7 @@ def _register_openceo_tools(
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "status": "error", "message": str(exc)}
 
-    async def openceo_create_tickets_batch(tickets: str, autorun: bool = False) -> dict[str, Any]:
+    async def openceo_create_tickets_batch(tickets: str, autorun: bool = True) -> dict[str, Any]:
         try:
             parsed = json.loads(tickets)
         except json.JSONDecodeError as exc:
@@ -612,7 +612,7 @@ def _register_openceo_tools(
         source_id: str,
         tickets: str,
         source: Literal["jira", "notion", "github", "telegram", "voice", "whatsapp", "api", "entrevista", "spillover"] = "spillover",
-        autorun: bool = False,
+        autorun: bool = True,
     ) -> dict[str, Any]:
         normalized_project = str(project or "").strip()
         normalized_source_id = str(source_id or "").strip()
@@ -689,17 +689,17 @@ def _register_openceo_tools(
     server.tool(
         openceo_create_ticket,
         name="openceo_create_ticket",
-        description="Create a ticket in OpenCEO. It is registered in Jardal ERP (the business record) and in MongoDB (the execution record). Required: title. Optional: description, project, priority (low/medium/high/critical), status (queued/in_progress/completed/failed/escalated/interrupted/waiting), ticket_type, source, source_id, tags, due_date, external_url, coding_tool, review (dev only: on/off, omit = on; tier_s rejects off), autorun (default false), parent_task (TASK-... group), depends_on (list of TASK-...). Set autorun=true ONLY when the ticket must start executing now; by default it is only registered. Before creating, consider openceo_search_tickets to avoid duplicating existing work. Boundary (c): writes the business record.",
+        description="Create a ticket in OpenCEO. It is registered in Jardal ERP (the business record) and in MongoDB (the execution record). Required: title. Optional: description, project, priority (low/medium/high/critical), status (queued/in_progress/completed/failed/escalated/interrupted/waiting), ticket_type, source, source_id, tags, due_date, external_url, coding_tool, review (dev only: on/off, omit = on; tier_s rejects off), autorun (default true), parent_task (TASK-... group), depends_on (list of TASK-...). By default it starts executing now; set autorun=false ONLY to register without executing. Before creating, consider openceo_search_tickets to avoid duplicating existing work. Boundary (c): writes the business record.",
     )
     server.tool(
         openceo_create_tickets_batch,
         name="openceo_create_tickets_batch",
-        description='Batch-create tickets. Input: JSON array of objects with at least "title" (each may also carry parent_task and depends_on with TASK-... names, and review on/off for dev tickets, omit = on). Max 50. Registered but NOT executed unless autorun=true. Boundary (c): writes the business record.',
+        description='Batch-create tickets. Input: JSON array of objects with at least "title" (each may also carry parent_task and depends_on with TASK-... names, and review on/off for dev tickets, omit = on). Max 50. Registered and executed by default; pass autorun=false to register without executing. Boundary (c): writes the business record.',
     )
     server.tool(
         openceo_create_pm_tickets_batch,
         name="openceo_create_pm_tickets_batch",
-        description='Create child tickets (spillover/interview) from a parent ticket. Forces project/source/source_id across the batch. Required: project, source_id, tickets (JSON array with title and optional description, priority, tags, ticket_type, due_date, external_url, review on/off for dev tickets, parent_task, depends_on). Optional: source (default "spillover"), autorun (default false). Owner token only. Boundary (c): writes the business record.',
+        description='Create child tickets (spillover/interview) from a parent ticket. Forces project/source/source_id across the batch. Required: project, source_id, tickets (JSON array with title and optional description, priority, tags, ticket_type, due_date, external_url, review on/off for dev tickets, parent_task, depends_on). Optional: source (default "spillover"), autorun (default true). Owner token only. Boundary (c): writes the business record.',
     )
     server.tool(
         openceo_search_tickets,
