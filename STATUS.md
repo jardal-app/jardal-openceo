@@ -2,6 +2,10 @@
 
 Resumen operativo corto del estado real del repo.
 
+## 2026-12-12 — Devoluciones de objetivos sin recuperación (TASK-2026-01119)
+
+Una devolución sin continuación confirmada activa la espera de ejecución y avisa al mecánico. La conversión a objetivo requiere un proyecto registrado y su checkout si está configurado. Se registró el checkout de `jardal-job-hunter` para la migración del sender.
+
 ## 2026-12-08 — Revisión con capacidad gratuita parcial (TASK-2026-01112)
 
 El ensamblador conserva la familia gratuita disponible y deja que AGY y la cascada de revisión cubran el quórum. Si la primera tanda ya cubre el quórum con revisores gratuitos o propios, el cupo de pago queda para recuperación. El revisor de AGY usa Gemini 4 Hydrogen High.

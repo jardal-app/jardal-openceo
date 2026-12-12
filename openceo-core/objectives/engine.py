@@ -2140,7 +2140,7 @@ async def _plan_objective_inner(
     if isinstance(pending, dict) and pending:
         state, question = await _pending_spend_state(env, pending)
         if state == "wait":
-            return {"ok": False, "reason": "spend_approval_pending",
+            return {"ok": False, "handled": True, "reason": "spend_approval_pending",
                     "question_task_id": pending.get("question_task_id")}
         if state == "apply":
             return await apply_approved_plan(env, objective_id)
@@ -2164,7 +2164,7 @@ async def _plan_objective_inner(
         # close re-triggers planning. With nothing open the objective
         # attempts completion instead of stalling.
         if active:
-            return {"ok": False, "reason": "max_tickets_reached",
+            return {"ok": False, "handled": True, "reason": "max_tickets_reached",
                     "detail": f"{spent} lifetime tickets "
                               f"(max {cfg.get('max_tickets', 30)}); "
                               f"{len(active)} still open"}
@@ -2173,7 +2173,7 @@ async def _plan_objective_inner(
     if len(active) >= max_active:
         # Routine admission deferral, not a park: the objective stays
         # active and the next close re-triggers planning. No owner ping.
-        return {"ok": False, "reason": "objective-full",
+        return {"ok": False, "handled": True, "reason": "objective-full",
                 "detail": f"{len(active)} active tickets (max {max_active})"}
     try:
         await ensure_erp_group(env, objective)
@@ -3115,7 +3115,7 @@ async def _hold_plan_for_spend(
             "held_at": _utcnow_iso(),
         },
     })
-    return {"ok": False, "reason": "spend_approval_pending",
+    return {"ok": False, "handled": True, "reason": "spend_approval_pending",
             "question_task_id": question_id,
             "amount": str(spend.get("amount") or "0"),
             "currency": str(spend.get("currency") or "?")}
@@ -3335,7 +3335,7 @@ async def _objective_park(
             )
         except Exception:  # noqa: BLE001, S110
             pass
-    return {"ok": False, "reason": reason, "detail": detail}
+    return {"ok": False, "handled": True, "reason": reason, "detail": detail}
 
 
 async def park_return_gap(
@@ -5167,7 +5167,7 @@ async def run_final_review(env: ObjectiveEnv, objective_id: str) -> dict[str, An
                 _notify_ref(objective),
                 f"Objective {objective_id} waits for its open work "
                 f"(final review budget spent): {gaps}")
-        return {"ok": False, "reason": "awaiting_open_work",
+        return {"ok": False, "handled": True, "reason": "awaiting_open_work",
                 "detail": gaps}
     if verdict["open_gaps"]:
         await env.objectives.patch_objective(objective_id, {

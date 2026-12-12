@@ -287,13 +287,15 @@ class ObjectiveService:
         return (RateMonitorQuota(self._rate_monitor)
                 if self._rate_monitor is not None else AllowAllQuota())
 
-    def env_for(self, project: str) -> ObjectiveEnv:
-        """Bind the engine to production for one project (no I/O)."""
+    def env_for(self, project: str, *, require_registered: bool = False) -> ObjectiveEnv:
+        """Bind the engine to a project, requiring its registration for conversion."""
+        if require_registered and not self._config.has_project(project):
+            raise engine_mod.ObjectiveRejected(f"unknown project {project or '<empty>'}")
         project_config = self._config.load_project(project)
         dev_cfg = project_config.get("dev", {}) or {}
         repos = project_config.get("project", {}).get("repos", []) or []
         base = str((repos[0].get("branch_base") if repos else None) or "main")
-        repo_path = self._workdir(repos)
+        repo_path = self._workdir(repos, require_checkout=require_registered)
         wiring = objectives_wiring_config(project_config)
         objectives_cfg = dict(wiring["objectives_cfg"])
         objectives_cfg["child_autorun"] = bool(
@@ -395,7 +397,7 @@ class ObjectiveService:
         )
 
     @staticmethod
-    def _workdir(repos: list[dict[str, Any]]) -> Path:
+    def _workdir(repos: list[dict[str, Any]], *, require_checkout: bool = False) -> Path:
         """Planner workdir: the project primary repo, else the OpenCEO root."""
         if repos:
             candidate = str(repos[0].get("local_path") or "").strip()
@@ -403,6 +405,9 @@ class ObjectiveService:
                 path = Path(candidate).expanduser()
                 if path.is_dir():
                     return path
+            if require_checkout:
+                raise engine_mod.ObjectiveRejected(
+                    f"configured checkout unavailable for {repos[0].get('name') or 'primary repo'}")
         return Path(__file__).resolve().parents[2]
 
     # -- entries --------------------------------------------------------
@@ -1367,7 +1372,7 @@ ACEPTACIÓN
         env = self.env_for(project)
         await self._record(env, objective_id, entry)
         if str(objective.get("status") or "") != "active":
-            return {"ok": False, "reason": "objective-not-active"}
+            return {"ok": False, "handled": True, "reason": "objective-not-active"}
         return await engine_mod.plan_objective(
             env, objective_id,
             return_from=str(entry.get("task_id") or "") or None)
@@ -1454,4 +1459,6 @@ ACEPTACIÓN
             return {"ok": False, "reason": "unknown-project"}
         env = self.env_for(project)
         await self._record(env, objective_id, entry)
+        if str(objective.get("status") or "") != "active":
+            return {"ok": False, "handled": True, "reason": "objective-not-active"}
         return await engine_mod.park_return_gap(env, objective_id, entry)
