@@ -681,7 +681,8 @@ class MongoRepository:
         rows = self.tasks.find(query, sort=[("created_at", 1)]).limit(limit)
         return [self._clean(row) async for row in rows]
 
-    async def patch_task(self, task_id: str, updates: dict[str, Any]) -> dict[str, Any] | None:
+    async def patch_task(self, task_id: str, updates: dict[str, Any], *,
+                         expected_status: str | None = None) -> dict[str, Any] | None:
         if not updates:
             return await self.get_task(task_id)
 
@@ -699,8 +700,12 @@ class MongoRepository:
             # Cancelling itself always lands. The filter makes the check
             # atomic with the write: no read-then-write race.
             filt["status"] = {"$ne": TaskStatus.CANCELLED.value}
+        if expected_status is not None:
+            filt["status"] = {**filt.get("status", {}), "$eq": expected_status}
         result = await self.tasks.update_one(filt, {"$set": updates})
         if result.matched_count == 0:
+            if expected_status is not None:
+                return None
             task = await self.get_task(task_id)
             if task is None:
                 if status in _TERMINAL_TASK_STATUSES:

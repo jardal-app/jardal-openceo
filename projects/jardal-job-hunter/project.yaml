@@ -1,0 +1,7 @@
+project:
+  name: jardal-job-hunter
+  repos:
+    - name: jardal-job-hunter
+      url: git@github-jardal:jardal-app/jardal-job-hunter.git
+      branch_base: main
+      local_path: /home/develop/development/Jardal/jardal-job-hunter

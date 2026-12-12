@@ -4143,7 +4143,7 @@ class TaskService:
         if out.get("ok") and out.get("action") == "decided":
             return await self._plan_pedido_decided(task, out)
         if out.get("ok") and out.get("action") == "convert":
-            return task, await self._plan_pedido_convert(task, env, out)
+            return task, await self._plan_pedido_convert(task, out)
         if out.get("reason") == "config":
             return task, await self._park_execution_error(
                 task_id, f"planner unavailable: {out.get('detail')}")
@@ -4196,12 +4196,13 @@ class TaskService:
         return refreshed, None
 
     async def _plan_pedido_convert(
-        self, task: dict[str, Any], env: Any,
-        out: dict[str, Any],
+        self, task: dict[str, Any], out: dict[str, Any],
     ) -> dict[str, Any]:
         """Convert a pedido that outgrows one ticket; stop the run."""
         task_id = str(task.get("task_id") or "")
         try:
+            env = self._objective_service.env_for(
+                str(task.get("project") or ""), require_registered=True)
             # convert_ticket plans the first horizon internally; no
             # outer plan_objective (a second cycle would double-spend
             # and could duplicate children).
@@ -4236,8 +4237,8 @@ class TaskService:
         return refreshed or task
 
     async def _park_execution_error(
-        self, task_id: str, detail: str,
-    ) -> dict[str, Any]:
+        self, task_id: str, detail: str, *, expected_status: str | None = None,
+    ) -> dict[str, Any] | None:
         """Yield an unexpected execution failure to the mechanic, keeping human holds."""
         from mechanic.stall import human_wait
 
@@ -4250,11 +4251,14 @@ class TaskService:
         reason = current.get("waiting_reason") if held else "execution_exception"
         personal = is_personal_scope(current)
         status = TaskStatus.FAILED.value if personal else TaskStatus.WAITING.value
-        parked = await self.patch_task(task_id, {
+        updates = {
             "status": status,
             "waiting_reason": None if personal else reason, "resume_at": None,
             "error": detail[:800],
-            "completed_at": datetime.now(timezone.utc) if personal else None})
+            "completed_at": datetime.now(timezone.utc) if personal else None}
+        parked = await self.patch_task(task_id, updates, expected_status=expected_status)
+        if parked is None and expected_status is not None:
+            return None
         if parked is not None:
             asyncio.create_task(self._fire_notion_sync_back(parked, status))
         try:
@@ -4626,8 +4630,8 @@ class TaskService:
                     # Single post-persist agent return (TASK-2026-00202;
                     # loose tickets return once as well, TASK-2026-00204):
                     # the hook no-ops without a verdict.
-                    await self._trigger_objective_return(
-                        updated, graph_out.get("params"))
+                    updated = await self._trigger_objective_return(
+                        updated, graph_out.get("params")) or updated
                 if final_status != TaskStatus.COMPLETED.value and (
                         updated.get("params") or {}).get("recovery_for"):
                     # A recovery ticket that did not land lets the timer
@@ -6883,9 +6887,10 @@ class TaskService:
         except Exception:
             logger.warning("Notion sync-back '%s' error for task %s", status_label, task["task_id"], exc_info=True)
 
-    async def patch_task(self, task_id: str, updates: dict[str, Any]) -> dict[str, Any] | None:
+    async def patch_task(self, task_id: str, updates: dict[str, Any], *,
+                         expected_status: str | None = None) -> dict[str, Any] | None:
         task = await self._repo.get_task(task_id)
-        if task is None:
+        if task is None or (expected_status is not None and task.get("status") != expected_status):
             return None
 
         mechanic_trigger = None
@@ -6919,7 +6924,8 @@ class TaskService:
             }
             updates["history"] = (task.get("history") or []) + [history_entry]
 
-        updated = await self._repo.patch_task(task_id, updates)
+        patch_conditions = {"expected_status": expected_status} if expected_status is not None else {}
+        updated = await self._repo.patch_task(task_id, updates, **patch_conditions)
         if updated is not None:
             if mechanic_trigger:
                 self._wake_mechanic(task_id, mechanic_trigger,
@@ -7451,7 +7457,7 @@ class TaskService:
         self,
         ticket: dict[str, Any],
         session_params: Any,
-    ) -> None:
+    ) -> dict[str, Any] | None:
         """Return a persisted FAILED ticket to the planner (00202/00204).
 
         Single post-persist return, mirroring the §9.4 close: the run's
@@ -7465,8 +7471,8 @@ class TaskService:
         otherwise the objective never learns the branch died and
         rests wedged. Skipped after a dev material failure (§29
         already replanned), on cancellation, with an unusable verdict
-        dict, and for loose tickets without a verdict. Never fails
-        the run.
+        dict, and for loose tickets without a verdict. If the objective
+        cannot take the return, the mechanic gets the ticket's wait.
         """
         try:
             fresh = session_params \
@@ -7479,9 +7485,7 @@ class TaskService:
                     logger.warning("loose-apply current lookup failed for %s",
                                    task_id, exc_info=True)
                     current = None
-                if current is not None and str(
-                        current.get("status") or "") == \
-                        TaskStatus.CANCELLED.value:
+                if current is not None and current.get("status") != TaskStatus.FAILED.value:
                     return
             verdict = fresh.get("agent_result")
             has_verdict = isinstance(verdict, dict)
@@ -7499,8 +7503,6 @@ class TaskService:
                     ticket, fresh, verdict, task_id, resultado)
                 return
             service = getattr(self, "_objective_service", None)
-            if service is None:
-                return
             if verdict_return:
                 assert isinstance(verdict, dict)
                 entry = {
@@ -7535,25 +7537,33 @@ class TaskService:
                     "necesidad": "",
                 }
                 actor = "Ticket failed without verdict"
-            if fresh.get("returns_from"):
-                outcome = await service.park_return_gap(
-                    objective_id, entry)
-                note = (f"{actor} after one replan: parked "
-                        f"capability_gap ({outcome.get('reason')}). "
+            try:
+                if service is None:
+                    outcome = {"reason": "objective service unavailable"}
+                elif fresh.get("returns_from"):
+                    outcome = await service.park_return_gap(objective_id, entry)
+                else:
+                    outcome = await service.plan_return(objective_id, entry)
+            except Exception as exc:
+                logger.warning("objective return failed for %s", task_id, exc_info=True)
+                outcome = {"reason": "objective return failed", "detail": type(exc).__name__}
+            reason = str(outcome.get("reason") or "no objective outcome")
+            detail = str(outcome.get("detail") or "").strip()
+            context = f"{reason}: {detail[:200]}" if detail else reason
+            if not (outcome.get("ok") or outcome.get("handled")):
+                return await self._park_execution_error(
+                    task_id,
+                    f"{actor}: objective {objective_id} could not handle the return "
+                    f"({context}). Motivo: {entry['motivo']}",
+                    expected_status=TaskStatus.FAILED.value,
+                )
+            if outcome.get("ok"):
+                note = (f"{actor}: returned once to the planner "
+                        f"({outcome.get('tickets_created', 0)} ticket(s)). "
                         f"Motivo: {entry['motivo']}")
             else:
-                outcome = await service.plan_return(objective_id, entry)
-                if outcome.get("ok"):
-                    note = (f"{actor}: returned once to the "
-                            f"planner "
-                            f"({outcome.get('tickets_created', 0)} "
-                            f"ticket(s)). Motivo: {entry['motivo']}")
-                else:
-                    detail = str(outcome.get("detail") or "").strip()
-                    note = (f"{actor}: return replan parked "
-                            f"({outcome.get('reason')}"
-                            f"{': ' + detail[:200] if detail else ''}). "
-                            f"Motivo: {entry['motivo']}")
+                note = (f"{actor}: return handled by objective {objective_id} "
+                        f"({context}). Motivo: {entry['motivo']}")
             try:
                 await self.comment_on_ticket(task_id, note)
             except Exception:
@@ -7651,6 +7661,7 @@ class TaskService:
             return
         if out.get("ok") and out.get("action") == "convert":
             try:
+                env = service.env_for(str(ticket.get("project") or ""), require_registered=True)
                 # convert_ticket plans the first horizon internally.
                 objective = await engine_mod.convert_ticket(
                     env, current or ticket, "planner loose-return conversion",
@@ -7667,9 +7678,12 @@ class TaskService:
                         for entry in costs if isinstance(entry, dict))
                     note += (" Declared spend (re-gated by objective "
                              f"plans): {bits[:300]}.")
-            except Exception:
+            except Exception as exc:
                 logger.warning("loose return convert failed for %s",
                                task_id, exc_info=True)
+                await self._park_execution_error(
+                    task_id, f"loose return conversion failed: {exc}",
+                    expected_status=TaskStatus.FAILED.value)
                 return
         elif out.get("ok") and out.get("action") == "decided":
             decision = out.get("decision") or {}

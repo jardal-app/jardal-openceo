@@ -591,6 +591,7 @@ class ServiceReturnTests(unittest.IsolatedAsyncioTestCase):
                   "project": "p"})
         result = await service.park_return_gap("OBJ-1", _return_entry())
         self.assertFalse(result.get("ok"))
+        self.assertTrue(result.get("handled"))
         self.assertEqual(result.get("reason"), "capability_gap")
         doc = await store.get_objective("OBJ-1")
         assert doc is not None
@@ -615,10 +616,11 @@ class TriggerReturnHookTests(unittest.IsolatedAsyncioTestCase):
         service = MagicMock()
         service.plan_return = AsyncMock(return_value={"ok": True})
         service.park_return_gap = AsyncMock(
-            return_value={"ok": False, "reason": "capability_gap"})
+            return_value={"ok": False, "handled": True, "reason": "capability_gap"})
         stub = SimpleNamespace(
             _repo=repo, _objective_service=service,
-            comment_on_ticket=AsyncMock(return_value=True))
+            comment_on_ticket=AsyncMock(return_value=True),
+            _park_execution_error=AsyncMock(return_value={"status": "waiting"}))
         ticket = {"task_id": "task-1", "title": "Do", "agent": "finance",
                   "status": "failed", "objective_id": objective_id}
         return stub, service, ticket
@@ -658,6 +660,7 @@ class TriggerReturnHookTests(unittest.IsolatedAsyncioTestCase):
         service.park_return_gap.assert_awaited_once()
         service.plan_return.assert_not_called()
         stub.comment_on_ticket.assert_awaited_once()
+        stub._park_execution_error.assert_not_awaited()
 
     async def test_unusable_verdict_dict_is_ignored(self) -> None:
         stub, service, ticket = self._stub()
@@ -709,12 +712,14 @@ class TriggerReturnHookTests(unittest.IsolatedAsyncioTestCase):
         service.plan_return.assert_not_called()
         stub.comment_on_ticket.assert_awaited_once()
 
-    async def test_service_error_never_fails(self) -> None:
+    async def test_objective_return_exception_goes_to_mechanic(self) -> None:
         stub, service, ticket = self._stub()
         service.plan_return = AsyncMock(side_effect=RuntimeError("boom"))
-        await TaskService._trigger_objective_return(
+        result = await TaskService._trigger_objective_return(
             stub, ticket, self._verdict())
-        # No raise: the failed ticket stands with its verdict.
+        self.assertEqual(result, {"status": "waiting"})
+        stub._park_execution_error.assert_awaited_once()
+        self.assertIn("objective return failed", stub._park_execution_error.await_args.args[1])
 
 
 class PolicyReturnTests(unittest.TestCase):
