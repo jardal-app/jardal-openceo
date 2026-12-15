@@ -81,6 +81,7 @@ from release import read_release
 from router import CEORouter, resolve_explicit_name
 from dispatcher import Dispatcher, execution_repo_for_project_config
 from dispatcher_schedule_agenda import DispatcherScheduleAgenda
+from jobhunter_schedule_agenda import JobHunterScheduleAgenda
 from settings import get_settings
 from storage_r2 import delete_files_sync, delete_file_sync, upload_file_sync
 from state import (
@@ -686,6 +687,13 @@ async def lifespan(_: FastAPI):
         schedule_kernel.register(mechanic_agenda)
         mechanic_service.delegate_wake_to(
             lambda: schedule_kernel.wake(mechanic_agenda.name))
+        # Job Hunter (TASK-2026-01150): always registered, inert until a
+        # profile arms its local intent from Job Hunter Setup → Agenda
+        # (re-consult due while disarmed, no producers to delegate).
+        # Never fails the boot: without the sibling checkout the agenda
+        # answers no-work.
+        jobhunter_agenda = JobHunterScheduleAgenda()
+        schedule_kernel.register(jobhunter_agenda)
         # Las parks heredadas reciben su primer vencimiento aqui (acotado,
         # nunca falla el arranque), donde antes sembraba el scheduler aislado.
         try:

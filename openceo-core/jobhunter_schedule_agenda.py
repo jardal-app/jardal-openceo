@@ -1,0 +1,124 @@
+"""Job Hunter ticks -> global schedule kernel adapter (TASK-2026-01150).
+
+Registers the ``jobhunter`` agenda (``lanes=2``, one per candidate)
+on every boot. The agenda stays inert until a profile arms its
+local intent from Job Hunter Setup → Agenda: while nothing is
+armed, ``next_due`` returns a near-future re-consult due and
+``claim_due`` claims nothing, so arming takes effect on the next
+kernel pass with no restart and no terminal. A disarmed profile is
+never read for ticks and never written.
+
+The tick logic lives in the sibling jardal-job-hunter checkout on
+this host (``src/jobhunter/kernel_agenda.py``); this module is a
+thin async adapter over its fail-closed sync calls. When the
+checkout or the import is unavailable, every method degrades to
+no-work ("off stays off") and logs once at construction.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from schedule_kernel.agenda import Claim, Outcome
+
+logger = logging.getLogger(__name__)
+
+__all__ = ["JobHunterScheduleAgenda", "JOBHUNTER_ROOT"]
+
+
+def _checkout_root() -> Path:
+    """Sibling jardal-job-hunter checkout on this host, if present."""
+    return Path(__file__).resolve().parents[2] / "jardal-job-hunter"
+
+
+JOBHUNTER_ROOT = _checkout_root()
+
+
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+class JobHunterScheduleAgenda:
+    """Job Hunter profile ticks for the kernel: two lanes, cold on wake.
+
+    ``lanes = 2`` matches the two candidate profiles; each claim seals
+    one profile run (``item_id`` carries profile plus run id, the
+    SQLite run id orders as ``fencing_token``). ``hot_on_wake`` stays
+    ``False``: dues come from each profile's ``sched_state``.
+    """
+
+    name = "jobhunter"
+    lanes = 2
+    hot_on_wake = False
+
+    def __init__(self) -> None:
+        self._boot_id: str | None = None
+        self._calls: Any = None
+        try:
+            module = JOBHUNTER_ROOT / "src" / "jobhunter" / "kernel_agenda.py"
+            if not module.is_file():
+                raise ImportError(f"missing {module}")
+            sys.path.insert(0, str(JOBHUNTER_ROOT / "src"))
+            from jobhunter import kernel_agenda
+
+            self._calls = kernel_agenda
+        except Exception as exc:  # noqa: BLE001 - inert agenda, never a boot failure
+            logger.warning("jobhunter agenda inert: %s", exc)
+
+    @property
+    def ready(self) -> bool:
+        """Whether the sibling checkout backing this agenda loaded."""
+        return self._calls is not None
+
+    async def next_due(self) -> datetime | None:
+        """Nearest armed due, else a re-consult due; None when inert."""
+        if self._calls is None:
+            return None
+        return await asyncio.to_thread(
+            self._calls.agenda_next_due, str(JOBHUNTER_ROOT), _utcnow())
+
+    async def claim_due(self, now: datetime, limit: int) -> list[Claim]:
+        """Atomically claim up to ``limit`` due armed occurrences."""
+        if self._calls is None or self._boot_id is None or limit <= 0:
+            return []
+        claimed = await asyncio.to_thread(
+            self._calls.agenda_claim, str(JOBHUNTER_ROOT), now, limit)
+        return [Claim(item_id=f"jobhunter:{pid}:{run_id}",
+                      boot_id=self._boot_id, fencing_token=run_id,
+                      payload={"profile": pid, "run_id": run_id})
+                for pid, run_id in claimed]
+
+    async def run(self, claim: Claim) -> Outcome:
+        """One discovery-plus-matching tick; the row settles either way."""
+        payload = claim.payload if isinstance(claim.payload, dict) else {}
+        profile, run_id = payload.get("profile"), payload.get("run_id")
+        if profile is None or run_id is None:
+            return Outcome(ok=False, error="claim without profile run")
+        result = await asyncio.to_thread(
+            self._calls.agenda_run, str(JOBHUNTER_ROOT), profile, run_id)
+        if result["ok"]:
+            return Outcome(ok=True, result=result["note"])
+        return Outcome(ok=False, error=result["note"])
+
+    async def settle(self, claim: Claim, outcome: Outcome) -> None:
+        """Complete the claimed row if still open."""
+        payload = claim.payload if isinstance(claim.payload, dict) else {}
+        profile, run_id = payload.get("profile"), payload.get("run_id")
+        if profile is None or run_id is None:
+            return
+        await asyncio.to_thread(
+            self._calls.agenda_settle, str(JOBHUNTER_ROOT), profile,
+            run_id, outcome.ok)
+
+    async def recover_at_boot(self, boot_id: str) -> int:
+        """Remember ``boot_id`` first, then release pre-boot armed runs."""
+        self._boot_id = boot_id
+        if self._calls is None:
+            return 0
+        return await asyncio.to_thread(
+            self._calls.agenda_recover, str(JOBHUNTER_ROOT), _utcnow())
