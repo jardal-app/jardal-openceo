@@ -12,6 +12,7 @@ Sesiones del Owner: lee CLAUDE.md.
   cycle, plan, gates, models, stores, telemetry
 - `openceo-core/orchestration/` — shared orchestration both engines import:
   one-shot executors, review pool/rounds, findings, inbox, knowledge
+- `openceo-core/app_session.py` — one fenced Musej answer for a local application (JSON in, JSON out)
 - `openceo-core/objectives/` — company objective engine (execution state, planner models)
 - `openceo-core/company_mandate.py` — company mandate + owner escalation policy
 - `openceo-core/ops/` — deterministic project-creation library behind the operations skill

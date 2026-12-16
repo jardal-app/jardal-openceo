@@ -124,15 +124,22 @@ _GEMINI_STATE_FILES = ("settings.json", "state.json", "projects.json",
                        "trustedFolders.json", "google_accounts.json")
 _GEMINI_BINARIES = frozenset({"agy", "agyd", "agyj", "agy2"})
 
-#: Reviewer home profiles (TASK-2026-00288): each reviewer CLI keeps only
-#: its own auth/config; sibling motor dirs stay unmounted. ``None`` keeps
-#: the full agent home (builders and other roles, unchanged).
+#: Home profiles (TASK-2026-00288): each CLI keeps only its own
+#: auth/config; sibling motor dirs stay unmounted. ``None`` keeps the
+#: full agent home (builders and other roles, unchanged).
 _HOME_PROFILE_DIRS = {
     "opencode": frozenset({".opencode", ".config/opencode"}),
+    "muse": frozenset({".config/muse"}),
 }
 _HOME_PROFILE_FILES = {
     "opencode": frozenset(),
+    "muse": frozenset({
+        ".local/bin/muse", ".local/bin/musej",
+        ".local/bin/.muse-version", ".local/bin/.muse-release-info.json",
+    }),
 }
+#: The muse launcher runs the versioned binary next to it.
+_HOME_PROFILE_GLOBS = {"muse": _HOME_FILE_GLOBS_RO}
 
 #: agy binary → home subdir holding its state (account dirs come from
 #: the agy translator; bare ``agy`` shares the default dir).
@@ -603,7 +610,8 @@ def _claude_config_ops(home: Path, scratch: Path,
 
 def _home_ops(home: Path, opencode_state_rw: bool,
               keep_dirs: frozenset[str] | None = None,
-              keep_files: frozenset[str] | None = None) -> list[list[str]]:
+              keep_files: frozenset[str] | None = None,
+              file_globs: Sequence[str] = _HOME_FILE_GLOBS_RO) -> list[list[str]]:
     ops: list[list[str]] = []
     for entry in _HOME_DIRS_RO:
         if keep_dirs is not None and entry not in keep_dirs:
@@ -620,11 +628,11 @@ def _home_ops(home: Path, opencode_state_rw: bool,
         path = home / entry
         if path.is_file() and not path.is_symlink():
             ops.append(["--ro-bind", str(path), str(path)])
+    for pattern in file_globs:
+        for match in sorted(home.glob(pattern)):
+            if match.is_file() and not match.is_symlink():
+                ops.append(["--ro-bind", str(match), str(match)])
     if keep_files is None:
-        for pattern in _HOME_FILE_GLOBS_RO:
-            for match in sorted(home.glob(pattern)):
-                if match.is_file() and not match.is_symlink():
-                    ops.append(["--ro-bind", str(match), str(match)])
         for entry in _HOME_SYMLINKS:
             link = home / entry
             if link.is_symlink():
@@ -756,7 +764,7 @@ def plan_agent(
 
     ``extra_ops`` appends caller-built bwrap ops (reviewer secret masks,
     TASK-2026-00288); the backend still rejects unknown op names.
-    ``home_profile`` (``"opencode"``/``"agy"``) mounts only that CLI's
+    ``home_profile`` (``"opencode"``/``"agy"``/``"muse"``) mounts only that CLI's
     own home entries instead of the full agent home; ``None`` keeps the
     full home (builders and other roles, unchanged).
 
@@ -788,9 +796,10 @@ def plan_agent(
     if home_profile is not None:
         account = Path(full_argv[0]).name if full_argv else None
         keep_dirs, keep_files = _reviewer_home_keep(home_profile, account)
+        file_globs = _HOME_PROFILE_GLOBS.get(home_profile, ())
     else:
-        keep_dirs, keep_files = None, None
-    ops = _home_ops(host_home, opencode_state_rw, keep_dirs, keep_files)
+        keep_dirs, keep_files, file_globs = None, None, _HOME_FILE_GLOBS_RO
+    ops = _home_ops(host_home, opencode_state_rw, keep_dirs, keep_files, file_globs)
     ops.extend(_claude_config_ops(host_home, scratch, keep_dirs))
     ops.extend(_snapshot_dsh_profile(overlay, scratch))
     ops.extend(_gemini_state_ops(host_home, scratch, full_argv))

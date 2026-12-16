@@ -942,6 +942,16 @@ The default handler for everything the deterministic engine did not foresee, so 
 
 Tests: `tests/test_mechanic_510.py`.
 
+### Musej sessions for local applications (TASK-2026-01162)
+
+`openceo-core/app_session.py` gives an application of this host one Musej answer without going through the service. The application runs it as a child process with this repo's interpreter, writes one JSON request to stdin (`mode`, `prompt`, `schema`, `timeout_seconds`) and reads one JSON line: `ok` with the validated `result`, or a `reason` (`bad_request`, `timeout`, `stopped`, `busy`, `failed`, `bad_answer`). Both carry the account allowance and tokens Muse reported. It loads fresh on each call, so a merged change needs no core restart, and it never retries: the caller owns its budget.
+
+- **Same engine as tier C:** the command is `ENGINE_SPECS["muse-code"].command`; the caller cannot choose a model or mode.
+- **It can only think:** prompts carry text written by strangers (job postings, emails, web pages). The session has no shell, no writes and none of the Owner's MCP servers (`mcpServers` is emptied in a per-run settings overlay). Muse keeps its own file-reading tools whatever the flags say, so the command follows the event stream with a closed tool list: announcing any other tool, or reading a page of this host or its network, kills the session before its next step (`stopped`). `web` adds only `web_search` and `web_fetch`.
+- **Fence:** bwrap with the `muse` home profile (`agent_sandbox.plan_agent`), which mounts the Muse binaries and configuration and no other engine's credentials. The prompt travels in a private folder under `XDG_RUNTIME_DIR`, never in argv, and is deleted when the call ends; the next call removes what a killed caller left.
+
+Tests: `tests/test_app_session.py`.
+
 ### Horizon cockpit
 
 Horizon is the owner's primary interface: "qué sigue" and the daily brief combine the personal plan with what the CEO advanced (objectives, closed tickets), what is blocked (failed/escalated plus Working tickets parked by a missing secret), and what awaits a decision. The decisions tray reads the same source as the "Requiere humano" view (waiting tickets plus pending/changes-requested QA), filtered to waits that name a human action; the owner answers by voice, mobile, or API and the answer is applied (a blocked YAML run resumes or fails, a human phase decides, a standalone owner-escalation records the decision and closes to Completed). Escalations group into the brief except urgent ones (cost deadline, blocking); grouped items deliver once, urgent ones re-surface until answered. Company data enters Horizon read-only; nothing personal leaves. The day plan still runs without any LLM.
