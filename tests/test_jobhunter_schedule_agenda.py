@@ -61,10 +61,10 @@ def agenda_recover(root, now):
 
 class JobHunterAgendaTest(unittest.TestCase):
     def setUp(self):
-        self._root = JH.JOBHUNTER_ROOT
+        self._root, self._release = JH.JOBHUNTER_ROOT, JH.JOBHUNTER_RELEASE
 
     def tearDown(self):
-        JH.JOBHUNTER_ROOT = self._root
+        JH.JOBHUNTER_ROOT, JH.JOBHUNTER_RELEASE = self._root, self._release
         for name in [n for n in sys.modules if n.split(".")[0] == "jobhunter"
                      and n != "jobhunter_schedule_agenda"]:
             del sys.modules[name]
@@ -78,9 +78,23 @@ class JobHunterAgendaTest(unittest.TestCase):
         (pkg / "kernel_agenda.py").write_text(STUB)
         return root
 
-    def _agenda(self, root):
+    def _agenda(self, root, release=None):
         JH.JOBHUNTER_ROOT = Path(root)
+        JH.JOBHUNTER_RELEASE = Path(release or Path(root) / "unpublished")
         return JH.JobHunterScheduleAgenda()
+
+    def test_published_code_runs_over_the_checkout_data(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as data, \
+                tempfile.TemporaryDirectory() as published:
+            root, release = self._stub_root(data), self._stub_root(published)
+            unfinished = root / "src" / "jobhunter" / "kernel_agenda.py"
+            unfinished.write_text("raise SyntaxError('being written')")
+            agenda = self._agenda(root, release)
+            self.assertTrue(agenda.ready)
+            asyncio.run(agenda.next_due())
+            self.assertEqual(agenda._calls.calls, [("next_due", str(root))])
 
     def test_missing_checkout_is_inert(self):
         import tempfile

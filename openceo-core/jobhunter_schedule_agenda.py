@@ -8,11 +8,12 @@ armed, ``next_due`` returns a near-future re-consult due and
 kernel pass with no restart and no terminal. A disarmed profile is
 never read for ticks and never written.
 
-The tick logic lives in the sibling jardal-job-hunter checkout on
-this host (``src/jobhunter/kernel_agenda.py``); this module is a
-thin async adapter over its fail-closed sync calls. When the
-checkout or the import is unavailable, every method degrades to
-no-work ("off stays off") and logs once at construction.
+The tick logic is jardal-job-hunter's ``src/jobhunter/kernel_agenda.py``,
+taken from the tree it publishes on this host or, without one, from
+the sibling checkout, which always holds the data; this module is a
+thin async adapter over its fail-closed sync calls. When the code or
+the import is unavailable, every method degrades to no-work ("off
+stays off") and logs once at construction.
 """
 
 from __future__ import annotations
@@ -39,6 +40,8 @@ def _checkout_root() -> Path:
 
 
 JOBHUNTER_ROOT = _checkout_root()
+#: Written by Job Hunter's ``deploy/release.sh``: tickets edit the checkout.
+JOBHUNTER_RELEASE = Path.home() / ".local/share/jobhunter/release"
 
 
 def _utcnow() -> datetime:
@@ -63,10 +66,12 @@ class JobHunterScheduleAgenda:
         self._calls: Any = None
         self._wake_path = None
         try:
-            module = JOBHUNTER_ROOT / "src" / "jobhunter" / "kernel_agenda.py"
+            released = (JOBHUNTER_RELEASE / "src").is_dir()
+            source = (JOBHUNTER_RELEASE if released else JOBHUNTER_ROOT) / "src"
+            module = source / "jobhunter" / "kernel_agenda.py"
             if not module.is_file():
                 raise ImportError(f"missing {module}")
-            sys.path.insert(0, str(JOBHUNTER_ROOT / "src"))
+            sys.path.insert(0, str(source))
             from jobhunter import kernel_agenda
 
             self._calls = kernel_agenda
@@ -78,7 +83,7 @@ class JobHunterScheduleAgenda:
 
     @property
     def ready(self) -> bool:
-        """Whether the sibling checkout backing this agenda loaded."""
+        """Whether the Job Hunter code backing this agenda loaded."""
         return self._calls is not None
 
     @contextmanager
