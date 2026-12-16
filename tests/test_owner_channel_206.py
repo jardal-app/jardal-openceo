@@ -1063,7 +1063,7 @@ class OwnerAnswerPromptTests(unittest.TestCase):
                         "decision": "approved", "comment": "usa el plan B"}}},
             repo=Path(tempfile.gettempdir()),
             ref="T-1",
-            budgets={"files_per_ticket": 8, "lines_per_ticket": 400},
+            budgets={},
         )
         prompt = cycle_mod.TierSCycle._planner_prompt(None, ctx)
         self.assertIn("usa el plan B", prompt)
@@ -1078,7 +1078,7 @@ class OwnerAnswerPromptTests(unittest.TestCase):
             ticket={"title": "t", "description": "d", "acceptance": ["a1"]},
             repo=Path(tempfile.gettempdir()),
             ref="T-1",
-            budgets={"files_per_ticket": 8, "lines_per_ticket": 400},
+            budgets={},
         )
         prompt = cycle_mod.TierSCycle._planner_prompt(None, ctx)
         self.assertNotIn("OWNER ANSWER", prompt)

@@ -486,9 +486,6 @@ class ConfigLoader:
                     # §17.1 — F1/F2). Single global source; projects override
                     # nothing here.
                     "budgets": {
-                        "files_per_ticket": 8,
-                        "lines_per_ticket": 400,
-                        "hard_brake_factor": 2,
                         "gate_retries": 2,
                         "escalate_after": 2,
                         "capsule_tokens": 2000,

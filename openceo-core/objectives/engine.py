@@ -68,7 +68,7 @@ from state import BLOCKER_RELEASED_STATUSES
 
 logger = logging.getLogger(__name__)
 
-#: A converted ticket's planner analysis (SIZING.md or the oversize PLAN.md)
+#: A converted ticket's planner analysis (SIZING.md)
 #: is kept whole for the objective planner: it cost a full planner run
 #: (TASK-2026-00510). The prompt carries a head; the rest rides a file.
 SIZING_HINT_MAX_CHARS = 60000
@@ -1097,15 +1097,17 @@ _QUALITY_GUIDE = (
     "  contract installing them.",
     "- Shell first: the first UI ticket owns the shared frame and",
     "  passes the UI gate; renames ride their own codemod ticket, never",
-    "  inside a redesign budget; no view rebuild over a missing API;",
+    "  inside a redesign; no view rebuild over a missing API;",
     "  a UI project without a design doc proposes one first, once.",
     "- An input the goal names (e.g. an updated design doc) must exist",
     "  on the base branch; if it is missing or stale there, block and",
     "  ask instead of building on the old one.",
-    "- One ticket owns a coherent slice inside the size budget (by",
-    "  default 8 files and 400 non-test lines; past 800 the diff fails):",
-    "  split bigger work along its seams, never into micro-tickets that",
-    "  each pay a build and review cycle.",
+    "- One ticket owns one coherent outcome, whatever its number of files",
+    "  or lines: there is no size limit, so never write one into a ticket",
+    "  or split work because of it. Split only along real seams",
+    "  (independent outcomes, another agent or repository, work that must",
+    "  merge first), never into micro-tickets that each pay a build and",
+    "  review cycle.",
 )
 
 #: The per-ticket review switch as both planner prompts describe it.

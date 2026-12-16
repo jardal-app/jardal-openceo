@@ -1,9 +1,7 @@
 """Single-plan parsing and structural validation (design §6.2–§6.3, F2).
 
 No subplans: one ``PLAN.md`` per ticket (§16.1). Validation is pure Python —
-no LLM judges it. The planner's line estimate is held to the budget here, so
-an oversized ticket converts before any build; the hard control stays on the
-git diff after the build (§6.6).
+no LLM judges it. Sizes are recorded as metrics and never stop a ticket.
 """
 
 from __future__ import annotations
@@ -43,7 +41,7 @@ class PlanValidation:
 
     valid: bool
     errors: tuple[str, ...] = ()
-    files_counted: int = 0  # non-test, non-excluded files (budget §13)
+    files_counted: int = 0  # non-test, non-excluded files (metric)
     warnings: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, object]:
@@ -71,10 +69,7 @@ _TEST_NAME_RE = re.compile(r"^test_|_test\.|\.(test|spec)\.")
 
 
 def is_test_path(path: str) -> bool:
-    """True for test code: it never counts toward the size budgets (§13).
-
-    One rule for the plan validator and the size brake on the diff.
-    """
+    """True for test code, which the size metrics leave out."""
     parts = path.replace("\\", "/").lower().split("/")
     name = parts[-1]
     return (any(part in _TEST_DIRS for part in parts[:-1])
@@ -179,14 +174,12 @@ def _inside_repo(repo: Path, raw_path: str) -> Path | None:
 def validate_plan(
     plan: Plan,
     repo: Path,
-    budget_files: int,
     budget_exclude: Sequence[str] = (),
-    budget_lines: int | None = None,
     fallback_goal: str = "",
     fallback_acceptance: Sequence[str] = (),
     allow_empty_diff: bool = False,
 ) -> PlanValidation:
-    """Structural validation (design §6.3): format, routes, size budget."""
+    """Structural validation (design §6.3): format and routes."""
     errors: list[str] = []
     warnings: list[str] = []
     if not plan.ticket:
@@ -210,9 +203,7 @@ def validate_plan(
     if not plan.steps:
         errors.append("missing STEPS")
     if plan.estimate_lines is None:
-        # The size brake on the real diff still bounds the build (§6.6).
-        warnings.append("ESTIMATE lines missing: plan-time line check "
-                        "skipped, the build-time size brake still applies")
+        warnings.append("ESTIMATE lines missing (informational)")
 
     counted = 0
     for item in plan.files:
@@ -234,15 +225,6 @@ def validate_plan(
         if not excluded and not is_test_path(item.path):
             counted += 1
 
-    if counted > budget_files:
-        errors.append(
-            f"file budget exceeded: {counted} files > {budget_files} "
-            "(→ objective conversion, §6.3)")
-    if (budget_lines is not None and plan.estimate_lines is not None
-            and plan.estimate_lines > budget_lines):
-        errors.append(
-            f"line budget exceeded: {plan.estimate_lines} lines > "
-            f"{budget_lines} (→ objective conversion, §6.3)")
     return PlanValidation(valid=not errors, errors=tuple(errors),
                           files_counted=counted, warnings=tuple(warnings))
 

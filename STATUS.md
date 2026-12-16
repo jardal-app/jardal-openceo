@@ -2,6 +2,13 @@
 
 Resumen operativo corto del estado real del repo.
 
+## 2026-12-16 — Sin límite de tamaño por ticket (TASK-2026-01158)
+
+- Orden del Owner: «si el limite es pequeño entonces quita el limite [...] para que nunca mas pase».
+- **Causa:** un diff de más de 8 archivos u 800 líneas fallaba como fallo material y descartaba trabajo terminado y probado. Solo por eso se habían detenido 38 tickets (30 en jardal-erp).
+- **Fix:** ningún tier limita archivos ni líneas; los tamaños se registran como métrica. El planner divide solo por resultados independientes, y la política de rutas prohíbe escribir un límite en un ticket.
+- `jardal-job-hunter` despliega en cada merge y ahora exige su suite completa antes.
+
 ## 2026-12-16 — Cierre con despliegue verificado (TASK-2026-01155)
 
 A/B/C y S conservan el commit integrado y reintentan la entrega si falla la publicación o la comprobación en producción. La configuración reutilizable está en [Verified project deployments](docs/ARCHITECTURE_REFERENCE_2026.md#verified-project-deployments).

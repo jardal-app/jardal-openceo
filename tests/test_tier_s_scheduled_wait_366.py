@@ -108,8 +108,7 @@ def make_ctx(repo, tasks_ticket_params: dict, run_id: str = "run",
         ticket={"task_id": "t", "ref": "t", "params": dict(tasks_ticket_params)},
         repo=repo, ref="t", run_id=run_id,
         branch=branch, base_branch="main",
-        budgets={"files_per_ticket": 8, "lines_per_ticket": 400,
-                 "hard_brake_factor": 2, "gate_retries": 2},
+        budgets={"gate_retries": 2},
         timeouts={"build": 60}, waiting_cfg={}, auto_merge=False,
         budget_exclude=[], gate_specs=[], roles={})
 

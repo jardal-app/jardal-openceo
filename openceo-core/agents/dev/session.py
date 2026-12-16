@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import fnmatch
 import json
 import logging
 import os
@@ -39,7 +38,6 @@ from .tier_s.cycle import TierSCycle
 from .tier_s.gates import (baseline_blocked, gates_failed, handoff_gates_section,
                          load_gates, run_gate, run_gates)
 from .tier_s.models import GateSpec
-from .tier_s.plan import is_test_path
 from catalog import CatalogError, load_role_profile
 from mcp_identity import McpAuthError
 from objectives.money_guide import project_money_routing
@@ -661,8 +659,8 @@ class DevSessionManager:
 
         With a resolvable repo the ticket runs the full flow — work branch
         (+ frozen oracle when a qualifying one is declared, policy §24), baseline, one
-        executor session, orchestrator gates with retries, size brake with
-        material failure (policy §29, no automatic retier to ``tier_s``),
+        executor session, orchestrator gates with retries and material
+        failure (policy §29, no automatic retier to ``tier_s``),
         mandatory handoff, squash and merge. Without a repo (synthetic
         configs, unit tests) it keeps the single code step. ``dev.qa`` is
         retired here: gates replaced it.
@@ -1297,35 +1295,6 @@ class DevSessionManager:
             # untouched — never deleted silently.
             logger.warning("stale checkpoint branch %s kept in place "
                            "(keep failed)", branch)
-
-    def _simple_diff_sizes(
-        self, branch: _SimpleBranch, exclude: list[str],
-    ) -> tuple[int, int]:
-        """(files, lines) vs the base, minus tests and budget_exclude."""
-        proc = self._simple_git(
-            branch.repo, "diff", "--no-renames", "--numstat", "-z",
-            branch.base_sha, "--", ".")
-        files = 0
-        lines = 0
-        for record in proc.stdout.split("\0"):
-            fields = record.split("\t")
-            if len(fields) < 3 or not fields[2]:
-                continue
-            path = fields[2]
-            if path == ".openceo" or path.startswith(".openceo/"):
-                continue
-            try:
-                added = int(fields[0]) if fields[0] != "-" else 0
-                deleted = int(fields[1]) if fields[1] != "-" else 0
-            except ValueError:
-                continue
-            if is_test_path(path):
-                continue
-            if any(fnmatch.fnmatch(path, pat) for pat in exclude):
-                continue
-            files += 1
-            lines += added + deleted
-        return files, lines
 
     def _simple_changed_files(self, branch: _SimpleBranch) -> list[str]:
         proc = self._simple_git(
@@ -2288,10 +2257,9 @@ class DevSessionManager:
         output: DevExecutionOutput,
         branch: _SimpleBranch,
     ) -> DevExecutionOutput:
-        """Gates, brake, handoff, squash, merge after the session (§10)."""
+        """Gates, handoff, squash, merge after the session (§10)."""
         dev_cfg = project_config.get("dev", {}) or {}
         budgets = (dev_cfg.get("tier_s", {}) or {}).get("budgets", {}) or {}
-        exclude = list(dev_cfg.get("budget_exclude", []) or [])
         repo = branch.repo
         if branch.oracle_frozen is not None:
             # The funnel replaces ``params``: build on the FULL set, never
@@ -2376,18 +2344,6 @@ class DevSessionManager:
         if isinstance(gated, DevExecutionOutput):
             return gated
         results = gated
-
-        files_n, lines_n = self._simple_diff_sizes(branch, exclude)
-        files_budget = int(budgets.get("files_per_ticket", 8) or 8)
-        lines_budget = int(budgets.get("lines_per_ticket", 400) or 400)
-        brake = int(budgets.get("hard_brake_factor", 2) or 2) * lines_budget
-        if files_n > files_budget or lines_n > brake:
-            return await self._material_simple_failure(
-                task, project_config, tool, branch,
-                f"size {files_n} files/{lines_n} lines over budget "
-                f"({files_budget}/{brake})",
-                prior_steps=output.steps, params_base=output.params,
-                cost_runs=output.cost_runs)
 
         handoff_path = repo / ".openceo" / "HANDOFF.md"
         handoff = ""

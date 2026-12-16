@@ -7,7 +7,25 @@ project:
       local_path: /home/develop/development/Jardal/jardal-job-hunter
 
 dev:
+  default_provider: muse
   deploy:
     mode: command
     cmd: bash deploy/release.sh deploy
     verify_cmd: bash deploy/release.sh verify {sha}
+  # Every merge deploys to the live service, so the whole suite (about 7
+  # minutes) must pass first. A red base is the next ticket's to fix.
+  gates:
+    - { name: tests, cmd: "./.venv/bin/python -m pytest -q", timeout_minutes: 20, required: true, baseline_red: ignore }
+  providers:
+    codex:
+      command: ["/home/develop/.local/bin/codexf"]
+      cwd: /home/develop/development/Jardal/jardal-job-hunter
+      env: {}
+    claude:
+      command: ["/home/develop/.local/bin/claudej"]
+      cwd: /home/develop/development/Jardal/jardal-job-hunter
+      env: {}
+    muse:
+      command: ["/home/develop/.local/bin/musej"]
+      cwd: /home/develop/development/Jardal/jardal-job-hunter
+      env: {}

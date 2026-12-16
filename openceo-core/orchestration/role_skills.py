@@ -19,9 +19,9 @@ from the builder contract instead.
 Staged copies never pollute the destination worktree: each copy carries
 a marker with its source fingerprint (a second run in the same worktree
 refreshes only on drift), and the skill paths land in the worktree's
-own ``info/exclude`` so ``git status`` stays clean — they enter neither
-the squash nor the size brake. Anything already at a staged path that
-is not our marker is foreign and is left alone, never deleted.
+own ``info/exclude`` so ``git status`` stays clean — they never enter
+the squash. Anything already at a staged path that is not our marker
+is foreign and is left alone, never deleted.
 """
 
 from __future__ import annotations

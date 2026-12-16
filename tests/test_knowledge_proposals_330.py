@@ -253,7 +253,7 @@ class CloseReviewInstructionTests(unittest.TestCase):
             ticket={"task_id": "t", "title": "t", "description": "d",
                     "acceptance": ["a"]},
             repo=self.base, ref="T-1",
-            budgets={"files_per_ticket": 8, "lines_per_ticket": 400},
+            budgets={},
             vault_index="", knowledge_prefix=PROJECT)
         plan = Plan(
             ticket="t", objective="", goal="g", acceptance=(),
@@ -275,7 +275,7 @@ class CloseReviewInstructionTests(unittest.TestCase):
             ticket={"task_id": "t", "title": "t", "description": "d",
                     "acceptance": ["a"]},
             repo=self.base, ref="T-1",
-            budgets={"files_per_ticket": 8, "lines_per_ticket": 400},
+            budgets={},
             vault_index="", knowledge_prefix="")
         plan = Plan(
             ticket="t", objective="", goal="g", acceptance=(),

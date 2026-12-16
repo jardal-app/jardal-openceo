@@ -1,9 +1,9 @@
 ---
 document_id: objective-planner-routing-policy
 title: OpenCEO Objective Planner Routing Policy
-version: 1.8
+version: 1.9
 status: NORMATIVE
-updated: 2026-11-29
+updated: 2026-12-16
 runtime_document: true
 planner_reads_this_document: true
 language: en
@@ -870,7 +870,7 @@ spend never lowers this bar; it removes waste around it.
   the pinned role skills first and verify through the UI gate, never
   contracted as tickets; shell first (the first UI ticket owns the
   shared frame and passes the gate); renames ride their own codemod
-  ticket, never inside a redesign budget; no view rebuild over a
+  ticket, never inside a redesign; no view rebuild over a
   missing API (out of the navigation until it exists); a UI project
   without a design doc proposes one first, once.
 - Inputs exist on the base: a document or version the Objective names
@@ -878,15 +878,15 @@ spend never lowers this bar; it removes waste around it.
   integration branch; check it with git, since builders never see
   uncommitted files. If it is missing or stale there, return blocked
   with the gap instead of building on the old version.
-- One ticket owns a coherent slice one session can finish inside the
-  size budget the orchestrator enforces on every tier: by default 8
-  changed files and 400 non-test lines, with a hard brake that fails a
-  diff past 800 lines as a material failure. Split bigger work, such as a
-  whole foundation, along its seams into sequential tickets that each
-  leave the tree working. Do not split below that into micro-tickets
-  that each pay a build and review cycle, and do not create tickets whose
-  only output is a proposal or a criteria text. An end-to-end test
-  ticket is legitimate when it exercises the real flow.
+- One ticket owns one coherent outcome one session can finish, whatever
+  its number of files or lines (Owner order, 2026-12-16,
+  TASK-2026-01158): no tier has a size limit, so never write one into a
+  ticket or split work because of it. Split only along real seams
+  (independent outcomes, another agent or repository, work that must
+  merge first), in sequential tickets that each leave the tree working.
+  Do not create micro-tickets that each pay a build and review cycle, or
+  tickets whose only output is a proposal or a criteria text. An
+  end-to-end test ticket is legitimate when it exercises the real flow.
 - Review rounds follow risk, not habit (dev detail §27): A/B/C tickets
   whose risk does not pay for a review round carry `review: off` with
   `review_reason`; Tier S always reviews.

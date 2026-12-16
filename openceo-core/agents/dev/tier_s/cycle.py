@@ -305,21 +305,6 @@ def _diff_sizes(repo: Path, base_sha: str, exclude: Sequence[str]) -> tuple[int,
     return files, lines
 
 
-_SIZE_CONVERSION_NOTE = (
-    "Size conversion, not a material failure (routing policy §29/§30): "
-    "split the work along the plan below into smaller children; each "
-    "child keeps the tier its own §27 check gives, so an auth or security "
-    "boundary stays Tier S.")
-
-
-def _size_sizing(detail: str, plan_text: str) -> str:
-    """Sizing hint for a size conversion; the objective planner gets it whole."""
-    parts = [_SIZE_CONVERSION_NOTE, detail.strip()]
-    if plan_text.strip():
-        parts.append("PLAN.md (split basis):\n" + plan_text.strip())
-    return "\n".join(part for part in parts if part)
-
-
 def _handoff_word_count(text: str) -> int:
     return len(text.split())
 
@@ -489,7 +474,7 @@ class TierSCycle:
         self._reviews = reviews
         self._inbox = inbox
         self._create_ticket = create_ticket
-        # F6: without an objective env, oversized tickets park in
+        # F6: without an objective env, OBJECTIVE_NEEDED tickets park in
         # waiting(needs_owner) with their SIZING.md (pre-F6 behavior).
         self._objective_env = objective_env
         # Reliability hunter (TASK-2026-00376): incidents collection (or a
@@ -770,10 +755,6 @@ class TierSCycle:
         # builder as SIN_RESPUESTA lines in PLAN_RESPONSE.md.
         await self._plan_review(ctx, plan)
         built = await self._build(ctx, plan)
-        if ctx.converted:  # F6: size brake converted the ticket
-            return CycleOutcome(
-                status="completed", run_id=ctx.run_id, reason="converted",
-                detail=str(ctx.converted), branch=ctx.branch)
         if not built:
             return await self._run_waited(ctx)
         return await self._close(ctx)
@@ -866,13 +847,6 @@ class TierSCycle:
              "required": spec.required, "baseline_red": spec.baseline_red}
             for spec in ctx.gate_specs]})
         problems.extend(f"gates: {err}" for err in gate_errors)
-        try:
-            if int(ctx.budgets.get("files_per_ticket", 0)) <= 0:
-                problems.append("budgets.files_per_ticket must be > 0")
-            if int(ctx.budgets.get("lines_per_ticket", 0)) <= 0:
-                problems.append("budgets.lines_per_ticket must be > 0")
-        except (TypeError, ValueError):
-            problems.append("budgets must be numeric")
         try:
             tokens_budget = int(ctx.budgets.get("agents_md_tokens", 3000))
         except (TypeError, ValueError):
@@ -1135,24 +1109,6 @@ class TierSCycle:
         _git(ctx.repo, "checkout", "-q", ctx.base_branch)
         _git(ctx.repo, "branch", "-D", ctx.branch)
 
-    def _keep_oversize_build(self, ctx: _Ctx) -> tuple[str, str]:
-        """Commit the oversize build and its PLAN.md to ``oversize/<branch>``.
-
-        Returns (branch, diffstat), ("", "") when the commit fails.
-        """
-        kept = f"oversize/{ctx.branch}"
-        stage_work(_git, ctx.repo)
-        if (_tier_dir(ctx.repo) / "PLAN.md").is_file():
-            _git(ctx.repo, "add", "-f", "--", ".openceo/PLAN.md")
-        commit = _git(ctx.repo, *_git_identity(ctx.repo), "commit", "-qm",
-                      f"wip({ctx.ref}) oversize build (size brake)")
-        if commit.returncode != 0 or _git(
-                ctx.repo, "branch", "-f", kept, "HEAD").returncode != 0:
-            return "", ""
-        stat = _git(ctx.repo, "diff", "--stat=100", "--stat-count=20",
-                    ctx.base_sha, kept, "--", ".", ":!.openceo").stdout
-        return kept, stat.strip()
-
     def _changed_files(self, ctx: _Ctx) -> list[str]:
         proc = _git(ctx.repo, "diff", "--name-only", "-z", ctx.base_sha, "--", ".")
         names = [part for part in proc.stdout.split("\0") if part]
@@ -1225,9 +1181,7 @@ class TierSCycle:
             plan_text = self._read_artifact(ctx, "PLAN.md")
             plan = parse_plan(plan_text) if plan_text else None
             validation = validate_plan(
-                plan, ctx.repo, int(ctx.budgets.get("files_per_ticket", 8)),
-                ctx.budget_exclude,
-                budget_lines=int(ctx.budgets.get("lines_per_ticket", 400)),
+                plan, ctx.repo, ctx.budget_exclude,
                 fallback_goal=str(ctx.ticket.get("title") or ""),
                 fallback_acceptance=self._acceptance(ctx),
                 allow_empty_diff=(ctx.ticket.get("params") or {}).get(
@@ -1246,18 +1200,6 @@ class TierSCycle:
                     ctx, tier_s_mod.MILESTONE_PLAN_READY)
                 return plan
             errors = "; ".join(validation.errors) if validation else "no PLAN.md"
-            if "budget exceeded" in errors:
-                if self._objective_env is not None:
-                    await self._convert(
-                        ctx, f"plan exceeds the size budget ({errors})",
-                        _size_sizing("", plan_text or ""), "planner")
-                    return None
-                await self._park(
-                    ctx, "needs_owner",
-                    f"plan exceeds the size budget ({errors}; "
-                    "no objective env wired)",
-                    patch_run=True, drop_branch=True)
-                return None
             if attempt == 0:
                 prompt = _plan_retry_prompt(
                     errors, SIGNALS["plan_ready"], ctx.repo)
@@ -1469,35 +1411,10 @@ class TierSCycle:
                 await self._park_builder_failure(ctx, fix)
                 return False
             attempt += 1
-        # Deterministic size brake on the real diff (§6.6).
         files_real, lines_real = _diff_sizes(
             ctx.repo, ctx.base_sha, ctx.budget_exclude)
         record_sizes(ctx.metrics, plan.estimate_files, plan.estimate_lines,
                      files_real, lines_real)
-        brake = (int(ctx.budgets.get("hard_brake_factor", 2))
-                 * int(ctx.budgets.get("lines_per_ticket", 400)))
-        if lines_real > brake:
-            plan_text = self._read_artifact(ctx, "PLAN.md")
-            kept, stat = self._keep_oversize_build(ctx)
-            _git(ctx.repo, "reset", "--hard", "-q", ctx.base_sha)
-            _git(ctx.repo, "clean", "-fdq")
-            if plan_text:  # the reset drops the copy committed on the kept branch
-                (_tier_dir(ctx.repo) / "PLAN.md").write_text(
-                    plan_text, encoding="utf-8")
-            cause =(f"size brake: {lines_real} non-test lines > {brake} "
-                     + (f"(build kept on branch {kept})" if kept
-                        else "(work discarded: keeping the build failed)"))
-            if self._objective_env is not None:
-                detail = (f"Build kept on branch {kept}: git diff "
-                          f"{ctx.base_sha[:12]}..{kept}; full plan: git show "
-                          f"{kept}:.openceo/PLAN.md\n{stat}") if kept else ""
-                await self._convert(
-                    ctx, cause, _size_sizing(detail, plan_text), "builder")
-                return False
-            await self._park(
-                ctx, "needs_owner", f"{cause}; no objective env wired",
-                patch_run=True, drop_branch=True)
-            return False
         ctx.build_sha = (self._commit(ctx, f"wip({ctx.ref}) build")
                          if self._changed_files(ctx) else ctx.base_sha)
         ctx.head_sha = ctx.build_sha
@@ -3134,9 +3051,8 @@ class TierSCycle:
             f"Acceptance:\n{criteria or '- (derive verifiable criteria in PLAN.md)'}\n"
             f"{owner_note}"
             f"{empty_note}"
-            "First decide SIZE: if this cannot fit one session "
-            f"(≤{ctx.budgets.get('files_per_ticket', 8)} files, "
-            f"≤{ctx.budgets.get('lines_per_ticket', 400)} lines, tests excluded), "
+            "First decide SCOPE: there is no limit on files or lines. Only "
+            "if this bundles independent outcomes that need separate tickets, "
             "write .openceo/SIZING.md (why + rough split) and emit "
             f"{SIGNALS['objective_needed']} in .openceo/status, then stop.\n"
             "Otherwise write .openceo/PLAN.md (§16.1: TICKET/OBJECTIVE/GOAL/"
@@ -3144,7 +3060,7 @@ class TierSCycle:
             "STEPS/ESTIMATE files=<n> lines=<n>/OUT_OF_SCOPE) and emit "
             f"{SIGNALS['plan_ready']} in .openceo/status. Put the size on "
             "its own line, e.g. ESTIMATE: files=3 lines=180 (non-test "
-            "lines); a plan over the budget converts before any build.\n"
+            "lines); it is recorded and never stops the build.\n"
             "FILES lines use exactly: - <path> (<create|modify|delete>) — "
             "<why>, e.g. - apps/web/src/auth/login.ts (create) — login "
             "screen per DESIGN.md.\n"

@@ -1,9 +1,9 @@
 ---
 document_id: objective-planner-routing-policy-dev
 title: OpenCEO Objective Planner Routing Policy — dev detail
-version: 1.2
+version: 1.3
 status: NORMATIVE
-updated: 2026-11-06
+updated: 2026-12-16
 runtime_document: true
 planner_reads_this_document: on_demand
 language: en
@@ -365,13 +365,13 @@ review picks failed company executions up.
 
 ## 30. Tier-S ticket that is too large
 
-Tier S still fits one bounded Tier-S cycle.
+Tier S still fits one bounded Tier-S cycle. Scope decides the fit (one rule or contract, §19), never a count of files or lines: no tier has a size limit (TASK-2026-01158).
 
 If a standalone Tier-S ticket does not fit, convert/decompose at Objective level.
 
 If it already belongs to an Objective, replace it with smaller child tickets.
 
-A size conversion (plan over budget or the size brake) is not a material failure (§29): split along the converted plan and give each child the tier its own §27 check gives. A child that still carries an S criterion, such as an auth boundary (§19), stays Tier S; a narrower lower-tier child never drops it silently.
+A conversion decided by the Tier-S planner (`OBJECTIVE_NEEDED`) is not a material failure (§29): split along the converted plan and give each child the tier its own §27 check gives. A child that still carries an S criterion, such as an auth boundary (§19), stays Tier S; a narrower lower-tier child never drops it silently.
 
 Do not keep Tier-S sessions alive across packages/subplans.
 

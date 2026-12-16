@@ -72,7 +72,7 @@ class PlanFormatPromptTests(unittest.TestCase):
             self.assertEqual(
                 [(item.path, item.operation) for item in plan.files],
                 [("tracked.txt", "modify"), ("new.py", "create")])
-            validation = validate_plan(plan, repo, 8, ())
+            validation = validate_plan(plan, repo)
             self.assertEqual(validation.errors, ())
             self.assertTrue(validation.valid)
 
@@ -85,7 +85,7 @@ class PlanFormatPromptTests(unittest.TestCase):
                 "- none", "DECISIONS:", "- d", "STEPS:", "1. Do it",
                 "ESTIMATE: files=1 lines=1", "OUT_OF_SCOPE:", "- none", "",
             ])
-            validation = validate_plan(parse_plan(text), repo, 8, ())
+            validation = validate_plan(parse_plan(text), repo)
             self.assertFalse(validation.valid)
             self.assertTrue(any("bad FILES line" in err
                                 for err in validation.errors))

@@ -65,7 +65,7 @@ def _ctx(repo: Path) -> SimpleNamespace:
     return SimpleNamespace(
         ticket={"title": "t", "description": "d", "acceptance": ["a1"]},
         repo=repo, ref="T-1",
-        budgets={"files_per_ticket": 8, "lines_per_ticket": 400},
+        budgets={},
     )
 
 

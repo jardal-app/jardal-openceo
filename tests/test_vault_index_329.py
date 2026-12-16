@@ -188,7 +188,7 @@ class TierSCyclePromptIndexTests(unittest.TestCase):
         ctx = SimpleNamespace(
             ticket={"title": "t", "description": "d", "acceptance": ["a1"]},
             repo=Path(self._tmp.name), ref="T-1",
-            budgets={"files_per_ticket": 8, "lines_per_ticket": 400},
+            budgets={},
             vault_index=vault_index)
         plan = Plan(
             ticket="t", objective="", goal="g", acceptance=(),

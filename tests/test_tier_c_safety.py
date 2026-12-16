@@ -342,26 +342,6 @@ class MaterialFailureTests(unittest.IsolatedAsyncioTestCase):
         harness.recorded.assert_awaited_once()
         harness.planned.assert_awaited_once()
 
-    async def test_size_brake_is_a_material_failure(self) -> None:
-        repo = _scratch_repo(self)
-        base = _open_work_branch(repo)
-        (repo / "app.py").write_text("VALUE = 2\n", encoding="utf-8")
-        manager = _manager()
-        harness = _FailingPlannerHarness(self)
-        config = _dev_config(
-            tier_s={"budgets": {"lines_per_ticket": 1,
-                                "hard_brake_factor": 1,
-                                "gate_retries": 0}})
-        branch = _SimpleBranch(repo=repo, branch="work", base="main",
-                               base_sha=base, ref="c1")
-        output = await manager._finish_simple_tool(
-            _c_task(), config, CodingTool.TIER_C,
-            DevExecutionOutput(status=TaskStatus.IN_PROGRESS), branch)
-        self.assertEqual(output.status, TaskStatus.FAILED)
-        self.assertIn("over budget", output.last_response_summary or "")
-        harness.recorded.assert_awaited_once()
-        harness.planned.assert_awaited_once()
-
     async def test_standalone_ticket_fails_without_planner(self) -> None:
         repo = _scratch_repo(self)
         base = _open_work_branch(repo)

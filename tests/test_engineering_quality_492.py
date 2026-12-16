@@ -143,8 +143,7 @@ class TierSPromptTests(unittest.IsolatedAsyncioTestCase):
                     "description": "d", "params": {}},
             repo=self.repo, ref="t", run_id="run", branch="tier-s/t-wip",
             base_branch="main",
-            budgets={"files_per_ticket": 8, "lines_per_ticket": 400,
-                     "hard_brake_factor": 2, "gate_retries": 2},
+            budgets={"gate_retries": 2},
             timeouts={"build": 60}, waiting_cfg={}, auto_merge=False,
             budget_exclude=[], gate_specs=[], roles={})
 
@@ -176,7 +175,7 @@ class PlannerQualityTests(unittest.TestCase):
         self.assertIn("ENGINEERING QUALITY (policy §44", prompt)
         self.assertIn("never 'restyle only' or 'minimal diff'", prompt)
         self.assertIn("must exist", prompt)
-        self.assertIn("default 8 files and 400 non-test lines", prompt)
+        self.assertIn("there is no size limit", prompt)
         self.assertIn('"review_reason?"', prompt)
         self.assertLess(prompt.index("ENGINEERING QUALITY"),
                         prompt.index("OUTPUT: write"))
@@ -194,7 +193,7 @@ class PlannerQualityTests(unittest.TestCase):
         self.assertIn("20. Hold every ticket contract to the engineering "
                       "quality bar (§44).", cut)
         self.assertIn("reuse what meets the bar", cut)
-        self.assertIn("400 non-test lines, with a hard brake", cut)
+        self.assertIn("no tier has a size limit", cut)
         self.assertNotIn("reuse what exists, and never", cut)
 
     def test_dev_policy_lets_the_planner_decide_review(self) -> None:

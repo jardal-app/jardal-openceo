@@ -54,11 +54,8 @@ PHASES: tuple[str, ...] = (
     "closing",
 )
 
-#: Size and retry budgets (design §13, §17.1).
+#: Retry and text budgets (design §13, §17.1).
 BUDGETS_DEFAULTS: dict[str, Any] = {
-    "files_per_ticket": 8,
-    "lines_per_ticket": 400,
-    "hard_brake_factor": 2,
     "gate_retries": 2,
     "escalate_after": 2,  # F5
     "capsule_tokens": 2000,  # F6

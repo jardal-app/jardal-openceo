@@ -456,8 +456,7 @@ async def tier_s_build(repo, turns, gate_specs=None):
     ctx = _Ctx(
         ticket={"task_id": "t", "ref": "t", "params": {}}, repo=repo, ref="t",
         run_id="run", branch="tier-s/t-wip", base_branch="main",
-        budgets={"files_per_ticket": 8, "lines_per_ticket": 400,
-                 "hard_brake_factor": 2, "gate_retries": 2},
+        budgets={"gate_retries": 2},
         timeouts={"build": 60}, waiting_cfg={}, auto_merge=False,
         budget_exclude=[], gate_specs=list(gate_specs or []), roles={})
     ctx.base_sha = base

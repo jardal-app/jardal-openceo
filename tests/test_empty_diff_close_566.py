@@ -191,7 +191,7 @@ OUT_OF_SCOPE:
         plan = parse_plan(self._EMPTY_PLAN)
         self.assertEqual(plan.files, ())
         validation = validate_plan(
-            plan, repo, 8, (), budget_lines=400,
+            plan, repo,
             fallback_goal="g", fallback_acceptance=["a"],
             allow_empty_diff=True)
         self.assertTrue(validation.valid, validation.errors)
@@ -200,7 +200,7 @@ OUT_OF_SCOPE:
         repo = Path(tempfile.mkdtemp())
         plan = parse_plan(self._EMPTY_PLAN)
         validation = validate_plan(
-            plan, repo, 8, (), budget_lines=400,
+            plan, repo,
             fallback_goal="g", fallback_acceptance=["a"])
         self.assertFalse(validation.valid)
         self.assertIn("missing FILES", "; ".join(validation.errors))
@@ -328,8 +328,7 @@ class TierSBuildGuardTests(unittest.IsolatedAsyncioTestCase):
             ticket={"task_id": "t", "ref": "t", "params": dict(params)},
             repo=repo, ref="t", run_id="run",
             branch="tier-s/t-wip", base_branch="main",
-            budgets={"files_per_ticket": 8, "lines_per_ticket": 400,
-                     "hard_brake_factor": 2, "gate_retries": 0},
+            budgets={"gate_retries": 0},
             timeouts={"build": 60}, waiting_cfg={},
             auto_merge=False, budget_exclude=[],
             gate_specs=[GateSpec("probe", "true")], roles={})
@@ -384,8 +383,7 @@ class TierSCloseTests(unittest.IsolatedAsyncioTestCase):
                     "objective_id": "OBJ-566", "params": dict(params)},
             repo=repo, ref="t", run_id="run",
             branch="tier-s/t-wip", base_branch="main",
-            budgets={"files_per_ticket": 8, "lines_per_ticket": 400,
-                     "hard_brake_factor": 2, "gate_retries": 0},
+            budgets={"gate_retries": 0},
             timeouts={"build": 60}, waiting_cfg={},
             auto_merge=True, budget_exclude=[],
             gate_specs=[GateSpec("probe", "true")], roles={})
