@@ -686,6 +686,14 @@ class TierSCycle:
                 notify=False)
         ctx.lock_held = True
         if ctx.resumed and ctx.resume_phase == "production":
+            from mechanic.handoff import agent_handoff
+            if agent_handoff(ctx.ticket) is not None:
+                # A mechanic delegation carries repair guidance: the
+                # builder repairs the deploy environment first, then
+                # production is retried once (TASK-2026-01220).
+                # Without a handoff the retry stays deterministic.
+                return await self._repair_production(
+                    ctx, dict(ctx.resume_production))
             return await self._deliver(ctx, dict(ctx.resume_production))
 
         # §6.1 preflight: commands, config, scarce quota, review pool.
@@ -2390,6 +2398,75 @@ class TierSCycle:
                 "attempts": 0, "require_target": ctx.deploy.get("mode") in ("command", "self"),
             })
         return await self._complete_close(ctx, files, completed, empty_close, empty_evidence)
+
+    async def _repair_production(
+        self, ctx: _Ctx, delivery: dict[str, Any],
+    ) -> CycleOutcome:
+        """One builder repair turn before a deterministic production retry.
+
+        The ticket code is already merged; only the deploy environment
+        fails. The mechanic handoff (in the prompt) guides the repair
+        with the builder's current tools (deploy script, worktrees,
+        service state). After the turn production is retried once; the
+        handoff is consumed only on success, idempotently, so a
+        persistent failure keeps it for the next delegated resume
+        without looping inside this execution (TASK-2026-01220).
+        """
+        from mechanic.handoff import HANDOFF_KEY
+
+        ctx.brake_phase = "production"
+        timeout_s = int(ctx.timeouts.get("build", 60)) * 60
+        result = await self._exec.run(
+            "builder", self._production_repair_prompt(ctx, delivery),
+            ctx.repo, timeout_s)
+        self._record_session(ctx, "builder", "builder", result)
+        verdict = (parse_agent_result(result.output_tail)
+                   if result.returncode == 0 else None)
+        if verdict is not None:
+            try:
+                resume_at = scheduled_resume(verdict)
+            except ValueError:
+                resume_at = None
+            if resume_at is not None:
+                # Honor the repair wait; the stored production
+                # checkpoint survives (_park never overwrites it).
+                params = dict(ctx.ticket.get("params") or {})
+                params["agent_result"] = verdict.model_dump(mode="json")
+                ctx.ticket["params"] = params
+                return await self._park(
+                    ctx, "scheduled_wait", verdict.motivo,
+                    resume_at=resume_at.isoformat(),
+                    patch_run=True, notify=True)
+        outcome = await self._deliver(ctx, delivery)
+        if outcome.status == "completed":
+            params = dict(ctx.ticket.get("params") or {})
+            params.pop(HANDOFF_KEY, None)
+            ctx.ticket["params"] = params
+        return outcome
+
+    def _production_repair_prompt(
+        self, ctx: _Ctx, delivery: dict[str, Any],
+    ) -> str:
+        from mechanic.handoff import handoff_prompt
+
+        sha = str(delivery.get("sha") or "?")[:12]
+        attempts = delivery.get("attempts", 0)
+        body = (
+            f"Repair the deployment environment for ticket {ctx.ref}.\n"
+            f"The code is already merged into {ctx.base_branch}@{sha} "
+            "and published; do not change ticket code. Only the "
+            "deterministic production step fails "
+            f"(attempt {attempts + 1}).\n"
+            "Diagnose and repair the deployment environment with your "
+            "current tools: the project deploy script, linked worktrees "
+            "and service state. The MECHANIC HANDOFF below carries the "
+            "diagnosis. After this turn the orchestrator retries "
+            "production once deterministically.\n"
+            f"{handoff_prompt(ctx.ticket)}"
+            "Do NOT commit, push, rebase, stash, or change branches.\n"
+            + AGENT_RESULT_PROMPT
+        )
+        return knowledge_mod.with_preamble(body, ctx.repo, "en")
 
     async def _deliver(self, ctx: _Ctx, delivery: dict[str, Any]) -> CycleOutcome:
         fenced = await self._fenced_cancelled(ctx)

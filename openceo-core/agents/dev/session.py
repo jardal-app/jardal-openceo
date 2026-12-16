@@ -680,6 +680,15 @@ class DevSessionManager:
                 output.params = dict(task.get("params") or {})
                 return output
             output.steps = list(task.get("steps") or [])
+            from mechanic.handoff import agent_handoff
+            if agent_handoff(task) is not None:
+                # A mechanic delegation carries repair guidance: the agent
+                # repairs the deploy environment first, then production is
+                # retried once (TASK-2026-01220). Without a handoff the
+                # retry stays deterministic as before.
+                return await self._repair_production_simple(
+                    task, project_config, tool, output, Path(repo_path),
+                    production)
             return await self._deliver_simple(task, project_config, tool, output,
                                               Path(repo_path), production)
         branch: _SimpleBranch | None = None
@@ -2468,6 +2477,68 @@ class DevSessionManager:
         return await self._complete_simple_close(
             task, tool, output, branch_note, sha, files, completed_handoff,
             close_evidencia, empty_close)
+
+    async def _repair_production_simple(
+        self, task: dict[str, Any], project_config: dict[str, Any], tool: CodingTool,
+        output: DevExecutionOutput, repo: Path, checkpoint: dict[str, Any],
+    ) -> DevExecutionOutput:
+        """One agent repair turn before a deterministic production retry.
+
+        The ticket code is already merged; only the deploy environment
+        fails. The mechanic handoff (already in the prompt) guides the
+        repair with the agent's current tools (deploy script, worktrees,
+        service state). After the turn production is retried once; the
+        handoff is consumed only on success, idempotently, so a
+        persistent failure keeps it for the next delegated resume
+        without looping inside this execution (TASK-2026-01220).
+        """
+        from mechanic.handoff import HANDOFF_KEY
+
+        base = checkpoint.get("base", "?")
+        sha = str(checkpoint.get("sha") or "?")[:12]
+        attempts = checkpoint.get("attempts", 0)
+        prefix = (
+            "REPARACIÓN DEL ENTORNO DE DESPLIEGUE\n"
+            f"Tu código ya está fusionado en {base}@{sha} y publicado; "
+            "no cambies el código del ticket. Solo falla el paso "
+            "determinista de producción "
+            f"(intento {attempts + 1}).\n"
+            "Diagnostica y repara el entorno de despliegue con tus "
+            "herramientas actuales: el script de deploy del proyecto, "
+            "los worktrees enlazados y el estado del servicio. La guía "
+            "MECHANIC HANDOFF de abajo trae el diagnóstico. Tras tu "
+            "turno el orquestador reintentará la producción una vez.\n\n")
+        code_result = await self._step_code(
+            task, project_config, tool, prompt_prefix=prefix)
+        await self._absorb_code_result(task, output, code_result)
+        if isinstance(code_result.agent_result, dict):
+            try:
+                verdict = AgentResult.model_validate(
+                    code_result.agent_result)
+                resume_at = scheduled_resume(verdict)
+            except ValueError:
+                resume_at = None
+                verdict = None
+            if resume_at is not None and verdict is not None:
+                params = dict(
+                    output.params if output.params is not None
+                    else (task.get("params") or {}))
+                params["production_checkpoint"] = dict(checkpoint)
+                output.params = params
+                reason = f"scheduled_wait: {verdict.motivo}"
+                output.status = TaskStatus.WAITING
+                output.waiting_reason = reason
+                output.resume_at = resume_at
+                output.last_response_summary = reason
+                output.steps.append(self._step(
+                    "scheduled_wait", "waiting", reason))
+                return output
+        result = await self._deliver_simple(
+            task, project_config, tool, output, repo, checkpoint)
+        if result.status == TaskStatus.COMPLETED \
+                and isinstance(result.params, dict):
+            result.params.pop(HANDOFF_KEY, None)
+        return result
 
     async def _deliver_simple(
         self, task: dict[str, Any], project_config: dict[str, Any], tool: CodingTool,
