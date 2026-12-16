@@ -11,6 +11,7 @@ is rejected.
 from __future__ import annotations
 
 import asyncio
+import socket
 import sys
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -120,6 +121,36 @@ class JobHunterAgendaTest(unittest.TestCase):
             kernel = ScheduleKernel()
             kernel.register(agenda)
             self.assertIn("jobhunter", kernel.status()["agendas"])
+
+    def test_gmail_uses_the_same_kernel_and_local_wake(self):
+        import tempfile
+
+        async def verify(agenda, path):
+            stub = agenda._calls
+            stub.DUE = NOW + timedelta(hours=1)
+            stub.CLAIMED = [("designer", 7)]
+            stub.gmail_next_due = lambda root, now: NOW
+            stub.gmail_recover = lambda root, now: 1
+            stub.gmail_claim = lambda root, now, limit: [("programmer", "retry", 7)]
+            stub.gmail_run = lambda *args: {"ok": True, "note": "gmail"}
+            self.assertEqual(await agenda.recover_at_boot("b1"), 1)
+            self.assertEqual(await agenda.next_due(), NOW)
+            gmail, discovery = await agenda.claim_due(NOW, 2)
+            self.assertNotEqual(gmail.item_id, discovery.item_id)
+            self.assertEqual((await agenda.run(gmail)).result, "gmail")
+            await agenda.settle(gmail, await agenda.run(gmail))
+            self.assertFalse(any(call[0] == "settle" for call in stub.calls))
+            agenda._wake_path = path
+            received = asyncio.Event()
+            with agenda.bind_wake(lambda name: received.set()):
+                with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as client:
+                    client.sendto(b"wake", str(path))
+                await asyncio.wait_for(received.wait(), 1)
+            self.assertFalse(path.exists())
+
+        with tempfile.TemporaryDirectory() as tmp:
+            agenda = self._agenda(self._stub_root(tmp))
+            asyncio.run(verify(agenda, Path(tmp) / "wake.sock"))
 
     def test_run_failure_maps_to_error_outcome(self):
         import tempfile

@@ -1990,6 +1990,44 @@ LiveKit Voice:
 
 LiveKit Android: Open `openceo-voice-android/` in Android Studio → Build → Run.
 
+### Verified project deployments
+
+Set `dev.deploy` in the OpenCEO project registration before scheduling a
+ticket that delivers to a live service. For a service deployed from its
+base branch, enable automatic merges and configure the commands in
+`projects/<project>/project.yaml`.
+
+```yaml
+dev:
+  auto_merge: true
+  deploy:
+    mode: command
+    cmd: bash deploy/release.sh deploy
+    verify_cmd: bash deploy/release.sh verify {sha}
+    timeout_minutes: 10
+```
+
+In `command` mode OpenCEO publishes the base, runs the deploy command,
+and runs the verifier. In `self` mode an external system deploys after
+the push, and OpenCEO runs the verifier. Use `none` for deliverables that
+finish at Git publication. A ticket tagged `deploy-required` requires
+`command` or `self` and an automatic merge to the base branch. Put the tag
+on the delivery ticket when deployment is part of its acceptance.
+
+The commands run in the repository checkout. The verifier receives the
+published Git SHA through `{sha}`. It must check the revision served by
+the real runtime and a smoke test for the published service. A health
+check alone can succeed against a previous release. Deployment commands
+must tolerate retries. Deployments that restart OpenCEO itself need a
+controller outside its service and a verifier that runs after it returns.
+
+Both development engines checkpoint the merged commit before production.
+A failed publication, deploy command, or verifier leaves the ticket
+Working, with the reason in the execution and a scheduled retry from the
+merged commit. After three retries the checkpoint stays available for
+recovery. Feature activation that requires provider permissions or live
+test data remains a separate acceptance criterion on the owning ticket.
+
 ---
 
 ## Adding a New Agent
@@ -2005,6 +2043,7 @@ LiveKit Android: Open `openceo-voice-android/` in Android Studio → Build → R
 
 1. For business work, identify the Jardal ERP project and stable `project_key`; preserve the explicit mapping to the local execution name.
 2. Create `projects/{name}/project.yaml` with repository/provider/routing configuration. Existing local-only execution remains compatible until an Jardal ERP adapter is integrated.
+   For a live service, include a [verified deployment](#verified-project-deployments).
 3. Link the project to its vault hub using `llm-vault-links`; reuse existing knowledge and validate links. New projects get no `CONTEXT.md`: status goes to `STATUS.md` and work to Jardal ERP tickets (preset `sync_context`).
 
 ## Adding a New Business Process

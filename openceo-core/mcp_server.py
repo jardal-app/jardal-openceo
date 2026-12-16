@@ -295,6 +295,8 @@ def _register_openceo_tools(
             if task:
                 row["execution_status"] = task.get("status")
                 row["execution_ticket_number"] = task.get("ticket_number")
+                if task.get("waiting_reason"):
+                    row["execution_waiting_reason"] = task["waiting_reason"]
         return rows
 
     def _not_configured() -> dict[str, Any]:

@@ -5,3 +5,9 @@ project:
       url: git@github-jardal:jardal-app/jardal-job-hunter.git
       branch_base: main
       local_path: /home/develop/development/Jardal/jardal-job-hunter
+
+dev:
+  deploy:
+    mode: command
+    cmd: bash deploy/release.sh deploy
+    verify_cmd: bash deploy/release.sh verify {sha}

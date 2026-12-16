@@ -15,13 +15,14 @@ import unittest
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 CORE = Path(__file__).resolve().parents[1] / "openceo-core"
 if str(CORE) not in sys.path:
     sys.path.insert(0, str(CORE))
 
 from agents.dev.tier_s import cycle as cycle_mod  # noqa: E402
+from agents.dev.production_deploy import ProductionReceipt  # noqa: E402
 
 
 def _ctx(repo: Path, **over: Any) -> Any:
@@ -45,6 +46,29 @@ def _cycle() -> Any:
 
 
 class ParkResumeTypeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_production_checkpoint_resumes_after_branch_was_merged(self) -> None:
+        cycle = _cycle()
+        delivery = {"sha": "a" * 40, "files": ["app.py"], "handoff": "merged", "attempts": 0}
+        failed = ProductionReceipt(False, True, delivery["sha"], "command",
+                                   "production_pending: verify failed")
+        passed = ProductionReceipt(True, False, delivery["sha"], "command", "verified")
+        with tempfile.TemporaryDirectory() as tmp, patch(
+                "agents.dev.tier_s.cycle.run_production_step", side_effect=[failed, passed]):
+            ctx = _ctx(Path(tmp))
+            outcome = await cycle._deliver(ctx, delivery)
+            self.assertEqual(outcome.status, "waiting")
+            self.assertIsNotNone(outcome.resume_at)
+            updates = [args[1] for args, _ in cycle._runs.patch_run.call_args_list]
+            checkpoint = next(row["checkpoint"] for row in updates if "checkpoint" in row)
+            cycle._runs.resumable_run = AsyncMock(return_value={
+                "run_id": "run", "checkpoint": checkpoint, "status": "waiting",
+            })
+            resumed = await cycle._resume_point("t", ctx.repo)
+            self.assertEqual(resumed["checkpoint"]["phase"], "production")
+            with patch.object(cycle, "_complete_close", new_callable=AsyncMock) as complete:
+                await cycle._deliver(ctx, resumed["checkpoint"]["production"])
+            complete.assert_awaited_once_with(ctx, ["app.py"], "merged", False, "", "verified")
+
     async def test_task_patch_gets_datetime_run_keeps_string(self) -> None:
         cycle = _cycle()
         iso = "2026-11-02T04:45:00+00:00"

@@ -2,6 +2,10 @@
 
 Resumen operativo corto del estado real del repo.
 
+## 2026-12-16 — Cierre con despliegue verificado (TASK-2026-01155)
+
+A/B/C y S conservan el commit integrado y reintentan la entrega si falla la publicación o la comprobación en producción. La configuración reutilizable está en [Verified project deployments](docs/ARCHITECTURE_REFERENCE_2026.md#verified-project-deployments).
+
 ## 2026-12-12 — Devoluciones de objetivos sin recuperación (TASK-2026-01119)
 
 Una devolución sin continuación confirmada activa la espera de ejecución y avisa al mecánico. La conversión a objetivo requiere un proyecto registrado y su checkout si está configurado. Se registró el checkout de `jardal-job-hunter` para la migración del sender.

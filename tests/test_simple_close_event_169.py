@@ -40,6 +40,7 @@ from agents.dev.session import (  # noqa: E402
     DevSessionManager,
     _SimpleBranch,
 )
+from agents.dev.production_deploy import ProductionReceipt  # noqa: E402
 from agents.dev.tier_s.cycle import TierSCycle as RealTierSCycle  # noqa: E402
 from objectives import engine as engine_mod  # noqa: E402
 from objectives.service import ObjectiveService  # noqa: E402
@@ -595,6 +596,38 @@ class ClosingTicketNeverReadyTests(unittest.IsolatedAsyncioTestCase):
 
 class SessionCloseContractTests(unittest.IsolatedAsyncioTestCase):
     """Simple tiers stash; Tier S marks its inline notification."""
+
+    async def test_production_retry_uses_the_merged_commit_without_a_builder(self) -> None:
+        repo = _scratch_repo(self)
+        base = _git(repo, "rev-parse", "HEAD")
+        _git(repo, "checkout", "-qb", "work")
+        (repo / "tracked.txt").write_text("changed\n", encoding="utf-8")
+        (repo / ".openceo").mkdir()
+        (repo / ".openceo/HANDOFF.md").write_text("# Handoff\nDone.\n", encoding="utf-8")
+        manager = DevSessionManager(Settings(), MagicMock())
+        config = {"project": {"repos": [{"branch_base": "main", "local_path": str(repo)}]}}
+        task = {"task_id": "release", "title": "Deploy configured service",
+                "coding_tool": "tier_c", "objective_id": "OBJ-PROD", "params": {}}
+        branch = _SimpleBranch(repo=repo, branch="work", base="main", base_sha=base, ref="r1")
+        failed = ProductionReceipt(False, True, "", "command", "production_pending: wrong revision")
+        passed = ProductionReceipt(True, False, "", "command", "verified live revision")
+        with patch("agents.dev.session.run_production_step", side_effect=[failed, passed]) as deploy:
+            output = await manager._finish_simple_tool(
+                task, config, CodingTool.TIER_C,
+                DevExecutionOutput(status=TaskStatus.IN_PROGRESS), branch)
+            self.assertEqual(output.status, TaskStatus.WAITING)
+            self.assertIsNotNone(output.resume_at)
+            self.assertNotIn("_objective_close", output.params)
+            merged = _git(repo, "rev-parse", "main")
+            self.assertEqual(output.params["production_checkpoint"]["sha"], merged)
+            with patch.object(manager, "_step_code", side_effect=AssertionError("builder reran")):
+                resumed = await manager._run_simple_tool(
+                    {**task, "params": output.params}, config, CodingTool.TIER_C, {})
+        self.assertEqual(resumed.status, TaskStatus.COMPLETED)
+        self.assertEqual(merged, resumed.params["_objective_close"]["sha"])
+        self.assertNotIn("production_checkpoint", resumed.params)
+        self.assertEqual([call.kwargs["expected_sha"] for call in deploy.call_args_list],
+                         [merged, merged])
 
     async def test_simple_close_stashes_context_for_the_funnel(self) -> None:
         repo = _scratch_repo(self)

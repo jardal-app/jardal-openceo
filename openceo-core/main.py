@@ -694,6 +694,7 @@ async def lifespan(_: FastAPI):
         # answers no-work.
         jobhunter_agenda = JobHunterScheduleAgenda()
         schedule_kernel.register(jobhunter_agenda)
+        stack.enter_context(jobhunter_agenda.bind_wake(schedule_kernel.wake))
         # Las parks heredadas reciben su primer vencimiento aqui (acotado,
         # nunca falla el arranque), donde antes sembraba el scheduler aislado.
         try:

@@ -26,7 +26,7 @@ from .review_policy import (REVIEW_OFF, resolve_review, review_wait_reason,
                             stamp_effective_review)
 from .routing import (ROUTING_MISSING_REASON, RoutingDecision, active_tier_c_chain,
                       resolve_coding_tool, select_tier_c_link, tier_hold_reason)
-from .production_deploy import normalize_deploy, run_production_step
+from .production_deploy import deployment_problem, production_wait, run_production_step
 from .tier_oracle import (
     DEFAULT_ORACLE_TIMEOUT_MINUTES,
     demoted_ui_refs,
@@ -558,6 +558,14 @@ class DevSessionManager:
                 waiting_reason=f"{CONFIG_INVALID_REASON}: {'; '.join(config_errors)}",
                 params=task.get("params") if isinstance(task.get("params"), dict) else None,
             )
+        dev_cfg = project_config.get("dev") or {}
+        problem = deployment_problem(
+            dev_cfg.get("deploy"), task.get("tags"), bool(dev_cfg.get("auto_merge", True)))
+        if problem:
+            return DevExecutionOutput(
+                status=TaskStatus.WAITING, waiting_reason=f"config_invalid: {problem}",
+                params=task.get("params"),
+            )
 
         tier_hold = tier_hold_reason(
             decision.tool, (project_config.get("dev") or {}).get("tier_holds") or {})
@@ -666,6 +674,16 @@ class DevSessionManager:
         )
 
         repo_path = self._resolve_repo_path(project_config)
+        production = (task.get("params") or {}).get("production_checkpoint")
+        if isinstance(production, dict):
+            if repo_path is None:
+                output.status = TaskStatus.WAITING
+                output.waiting_reason = "production_pending: project checkout unavailable"
+                output.params = dict(task.get("params") or {})
+                return output
+            output.steps = list(task.get("steps") or [])
+            return await self._deliver_simple(task, project_config, tool, output,
+                                              Path(repo_path), production)
         branch: _SimpleBranch | None = None
         if repo_path is not None and self._settings.DEV_EXECUTION_MODE != "mock":
             opened = await asyncio.to_thread(
@@ -2479,20 +2497,55 @@ class DevSessionManager:
                 return output
             branch_note = f"merged into {branch.base}"
             if auto_merge:
-                # Post-merge production step (TASK-2026-00415): with
-                # auto_merge the base is main (no objective branch exists),
-                # so publish it and apply the project's deploy mode.
-                production = await asyncio.to_thread(
-                    run_production_step, repo, branch.base,
-                    normalize_deploy(dev_cfg.get("deploy")))
-                branch_note += f"; production: {production.summary}"
-                output.steps.append(self._step(
-                    "production", "ok" if production.ok else "error",
-                    production.detail))
+                checkpoint = {
+                    "base": branch.base, "sha": sha, "files": files,
+                    "handoff": completed_handoff[:1500], "evidence": close_evidencia[:1500],
+                    "attempts": 0,
+                    "require_target": (dev_cfg.get("deploy") or {}).get("mode") in ("command", "self"),
+                }
+                return await self._deliver_simple(
+                    task, project_config, tool, output, repo, checkpoint)
         else:
             branch_note = (f"branch kept: {branch.branch} "
                            "(open a PR; policy auto_merge=false, §12)")
 
+        return await self._complete_simple_close(
+            task, tool, output, branch_note, sha, files, completed_handoff,
+            close_evidencia, empty_close)
+
+    async def _deliver_simple(
+        self, task: dict[str, Any], project_config: dict[str, Any], tool: CodingTool,
+        output: DevExecutionOutput, repo: Path, checkpoint: dict[str, Any],
+    ) -> DevExecutionOutput:
+        params = dict(output.params if output.params is not None else (task.get("params") or {}))
+        checkpoint = {**checkpoint, "attempts": checkpoint["attempts"] + 1}
+        params["production_checkpoint"] = checkpoint
+        output.params = params
+        if self._repo is not None and task.get("task_id"):
+            await self._repo.patch_task(str(task["task_id"]), {"params": params})
+        base = checkpoint["base"]
+        production = await asyncio.to_thread(
+            run_production_step, repo, base, (project_config.get("dev") or {}).get("deploy"),
+            expected_sha=checkpoint["sha"], require_target=checkpoint.get("require_target", False))
+        output.steps.append(self._step(
+            "production", "ok" if production.ok else "error", production.detail))
+        if not production.ok:
+            output.status = TaskStatus.WAITING
+            output.waiting_reason, output.resume_at = production_wait(
+                checkpoint["attempts"], production.detail)
+            output.last_response_summary = production.summary
+            return output
+        params.pop("production_checkpoint")
+        return await self._complete_simple_close(
+            task, tool, output, f"merged into {base}; production: {production.summary}",
+            checkpoint["sha"], checkpoint["files"], checkpoint["handoff"],
+            checkpoint["evidence"], False)
+
+    async def _complete_simple_close(
+        self, task: dict[str, Any], tool: CodingTool, output: DevExecutionOutput,
+        branch_note: str, sha: str, files: list[str], completed_handoff: str,
+        close_evidencia: str, empty_close: bool,
+    ) -> DevExecutionOutput:
         if task.get("objective_id"):
             # The funnel notifies the objective after this COMPLETED is
             # persisted (TASK-2026-00169): stash the close context for it

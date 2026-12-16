@@ -72,8 +72,10 @@ class InMemoryRunStore:
         for run in self.runs.values():  # insertion order: latest wins
             checkpoint = run.get("checkpoint") or {}
             if (run.get("task_id") == task_id
-                    and run.get("status") == "waiting"
-                    and checkpoint.get("phase") in {"review", "build", "close"}):
+                    and ((run.get("status") == "waiting"
+                          and checkpoint.get("phase") in {"review", "build", "close"})
+                         or (run.get("status") in {"waiting", "running"}
+                             and checkpoint.get("phase") == "production"))):
                 found = run
         return dict(found) if found is not None else None
 

@@ -34,7 +34,9 @@ from agents.dev.builder_contract import (
     builder_environment_prompt,
     engineering_standard_prompt,
 )
-from agents.dev.production_deploy import normalize_deploy, run_production_step
+from agents.dev.production_deploy import (
+    deployment_problem, production_wait, run_production_step,
+)
 from agents.dev.routing import resolve_coding_tool
 from agents.dev.tier_s_contract import (
     PlanObservation,
@@ -188,6 +190,7 @@ class _Ctx:
     # so resumes never double-count.
     cost_sessions_base: int = 0
     resume_phase: str = "review"
+    resume_production: dict[str, Any] = field(default_factory=dict)
     provider_parks: int = 0
     # Reliability hunter (TASK-2026-00376): orchestrator-emitted milestones
     # (§4.3) pending consumption at the next attempt boundary, the brake
@@ -697,8 +700,13 @@ class TierSCycle:
                 resume_in_min=self._backoff(ctx, 0), patch_run=True,
                 notify=False)
         ctx.lock_held = True
+        if ctx.resumed and ctx.resume_phase == "production":
+            return await self._deliver(ctx, dict(ctx.resume_production))
 
         # §6.1 preflight: commands, config, scarce quota, review pool.
+        problem = deployment_problem(ctx.deploy, ctx.ticket.get("tags"), ctx.auto_merge)
+        if problem:
+            return await self._park(ctx, "config", problem, patch_run=True)
         problems = self._preflight(ctx)
         if problems:
             return await self._park(
@@ -905,6 +913,8 @@ class TierSCycle:
             base = str(checkpoint.get("base_sha") or "")
             if not (run and run.get("run_id") and branch and head and base):
                 return None
+            if checkpoint.get("phase") == "production":
+                return run
             tip = _git(repo, "rev-parse", "--verify", "--quiet",
                        f"refs/heads/{branch}").stdout.strip()
             if tip != head:
@@ -922,6 +932,7 @@ class TierSCycle:
         checkpoint = dict(run.get("checkpoint") or {})
         ctx.resumed = True
         ctx.resume_phase = str(checkpoint.get("phase") or "review")
+        ctx.resume_production = dict(checkpoint.get("production") or {})
         ctx.provider_parks = int(checkpoint.get("provider_parks") or 0)
         ctx.resumes = int(run.get("resumes") or 0) + 1
         ctx.review_parks = int(checkpoint.get("review_parks") or 0)
@@ -2416,8 +2427,6 @@ class TierSCycle:
             findings_discarded=discarded)
         (_tier_dir(ctx.repo) / "HANDOFF.md").write_text(
             completed, encoding="utf-8")
-        task_id = str(ctx.ticket.get("task_id", ""))
-        production = None
         # TASK-2026-00566: same no-op rule as the simple engine — a
         # planner-allowed verification with zero files skips the merge,
         # the push and the production step (same base, nothing to ship).
@@ -2459,14 +2468,48 @@ class TierSCycle:
                 return await self._park(
                     ctx, "needs_owner", f"merge_conflict: {conflict}",
                     patch_run=True)
-            if self._push is not None:
-                await self._push(ctx.repo, ctx.base_branch)
-            # Post-merge production step (TASK-2026-00415): publish the
-            # base and apply the project's deploy mode (no-op push when
-            # _push already published it).
-            production = await asyncio.to_thread(
-                run_production_step, ctx.repo, ctx.base_branch,
-                normalize_deploy(ctx.deploy))
+            return await self._deliver(ctx, {
+                "sha": ctx.final_sha, "files": files, "handoff": completed,
+                "attempts": 0, "require_target": ctx.deploy.get("mode") in ("command", "self"),
+            })
+        return await self._complete_close(ctx, files, completed, empty_close, empty_evidence)
+
+    async def _deliver(self, ctx: _Ctx, delivery: dict[str, Any]) -> CycleOutcome:
+        fenced = await self._fenced_cancelled(ctx)
+        if fenced is not None:
+            return fenced
+        ctx.final_sha = delivery["sha"]
+        ctx.head_sha = ctx.final_sha
+        delivery = {**delivery, "attempts": delivery["attempts"] + 1}
+        checkpoint = {
+            **self._review_checkpoint(ctx), "phase": "production",
+            "production": delivery,
+        }
+        await self._runs.patch_run(ctx.run_id, {
+            "checkpoint": checkpoint, "metrics": ctx.metrics, "gates": ctx.gate_runs,
+            "rounds": ctx.rounds, "updated_at": _utcnow_iso(),
+        })
+        if delivery["attempts"] == 1 and self._push is not None:
+            await self._push(ctx.repo, ctx.base_branch)
+        production = await asyncio.to_thread(
+            run_production_step, ctx.repo, ctx.base_branch, ctx.deploy,
+            expected_sha=ctx.final_sha, require_target=delivery.get("require_target", False))
+        if not production.ok:
+            _, due = production_wait(delivery["attempts"], production.detail)
+            return await self._park(
+                ctx, "scheduled_wait" if due else "production_pending",
+                production.detail if due else production.detail.removeprefix("production_pending: "),
+                resume_at=due.isoformat() if due else None,
+                patch_run=True, notify=True,
+            )
+        return await self._complete_close(
+            ctx, delivery["files"], delivery["handoff"], False, "", production.summary)
+
+    async def _complete_close(
+        self, ctx: _Ctx, files: list[str], completed: str, empty_close: bool,
+        empty_evidence: str, production_summary: str = "",
+    ) -> CycleOutcome:
+        task_id = str(ctx.ticket.get("task_id", ""))
         await self._runs.patch_run(ctx.run_id, {
             "status": "completed", "head_sha": ctx.final_sha,
             "metrics": ctx.metrics, "gates": ctx.gate_runs,
@@ -2477,6 +2520,7 @@ class TierSCycle:
             "waiting_reason": None,
             "resume_at": None,
             "completed_at": _utcnow_iso(),
+            **({"last_response_summary": production_summary} if production_summary else {}),
         })
         await self._objective_trigger(ctx, files, completed)
         await self._ticket_knowledge_note(ctx, completed)
@@ -2489,8 +2533,7 @@ class TierSCycle:
             branch_note = (f"merged into {ctx.base_branch}"
                            if ctx.auto_merge else f"branch kept: {ctx.branch}")
         review_note = self._review_summary(ctx)
-        production_note = (f" Production: {production.summary}."
-                           if production is not None else "")
+        production_note = f" Production: {production_summary}." if production_summary else ""
         if empty_close:
             evidence_note = " ".join(empty_evidence.split())[:300]
             await self._say(
