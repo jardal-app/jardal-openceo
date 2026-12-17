@@ -7,7 +7,7 @@ Resumen operativo corto del estado real del repo.
 - `openceo-core/app_session.py` abre una sesión aislada de `musej` con `muse-spark-1.3-contributor` y devuelve JSON. Contrato en [Musej sessions for local applications](docs/ARCHITECTURE_REFERENCE_2026.md#musej-sessions-for-local-applications-task-2026-01162).
 - Job Hunter es el primer consumidor: escribe con ella cada CV y cada carta. Lo termina el objetivo TASK-2026-01164, un ticket tier_c por sección de su `docs/musej-applications.md`.
 - Comparte la cuota de Muse con los agentes: cerca del 0,1 % semanal por postulación. Job Hunter se detiene al 80 %.
-- **Pendiente:** la sección 12 de ese objetivo cambia `kernel_agenda.gmail_run`, que el core carga al arrancar. Cuando llegue a `main` hace falta un reinicio del servicio.
+- Reinicio hecho el 2026-12-17 13:20 UTC tras el merge de la sección 12 (d36c165): release e37a3a2, servicio activo, `gmail_run` nuevo cargado.
 
 ## 2026-12-16 — Sin límite de tamaño por ticket (TASK-2026-01158)
 
