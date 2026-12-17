@@ -1313,6 +1313,14 @@ class ObjectiveService:
                            f"[{last_return.get('agent')}/"
                            f"{last_return.get('resultado')}] "
                            f"{str(last_return.get('necesidad') or '')[:300]}")
+        roadmap = objective.get("roadmap_remaining") or []
+        roadmap_text = ""
+        if isinstance(roadmap, (list, tuple)) and roadmap:
+            kept = [f"- {str(item)[:300]}" for item in roadmap[:10]]
+            roadmap_text = (
+                "ROADMAP RESTANTE (lo que el planner dice que falta; "
+                "el ESTADO de arriba corta su resumen a 300 caracteres):\n"
+                + "\n".join(kept))
         return f"""MANDATO DE RECUPERACIÓN (TASK-2026-00481, automático)
 
 OpenCEO detectó un objetivo parado tras agotar sus reintentos. Este ticket
@@ -1325,6 +1333,7 @@ INTENTOS AUTOMÁTICOS: {recovery.get('attempts')} (agotados)
 {('GAP DECLARADO: ' + gap_text) if gap_text else ''}
 {return_text}
 {previous_text}
+{roadmap_text}
 
 TICKETS FALLIDOS O EN ESPERA:
 {chr(10).join(evidence) if evidence else '- (sin hijos fallidos)'}

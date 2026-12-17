@@ -186,6 +186,31 @@ _HUMAN_OVERRIDE_MARKERS = (
     "human decision", "owner decision", "decisión", "needs a human",
 )
 _VISUAL_PARK_PREFIXES = ("visual_judge", "visual_baseline")
+#: Resolved-park declarations (TASK-2026-01232): the recovery-context
+#: prompt tells the planner to test the previous park first and to say
+#: when it is resolved, so such a declaration is a clear signal, not
+#: vague text, and the sticky visual prefix must not override it. The
+#: escape only breaks stickiness: strong wedge markers above still win,
+#: and negations ("not resolved", "unresolved") never count as resolved.
+_RESOLVED_PARK_MARKERS = (
+    "park is resolved",
+    "park resolved",
+    "previous visual",
+    "previous judge",
+    "previous verdict",
+    "verdict given",
+    "verdict approved",
+    "verdicts approved",
+    "wedge cleared",
+    "wedge is cleared",
+)
+_RESOLVED_NEGATIONS = (
+    "not resolved",
+    "is not resolved",
+    "isn't resolved",
+    "not yet resolved",
+    "unresolved",
+)
 
 
 def classify_verdict_park(
@@ -199,7 +224,11 @@ def classify_verdict_park(
     hook (piece 2) share it, so both agree on what a verdict wedge is. A
     previous visual prefix sticks through vague planner text, so a
     recovery re-check cannot downgrade engine-observed judge evidence to
-    an Owner wait; only a concrete human action overrides it.
+    an Owner wait; only a concrete human action overrides it. An explicit
+    resolved-park declaration also breaks the stickiness (TASK-2026-01232):
+    the recovery-context prompt orders the planner to test the previous
+    park first, so "previous visual park is resolved" with no current
+    wedge named is a clear signal, not vague text.
     """
     lines = [str(state_summary or "")]
     lines.extend(str(item or "") for item in (roadmap_remaining or []))
@@ -212,6 +241,9 @@ def classify_verdict_park(
         wedge = any(word in hay for word in _VERDICT_WORDS) \
             and any(word in hay for word in _VERDICT_INFRA_WORDS)
     if not wedge:
+        if not any(mark in hay for mark in _RESOLVED_NEGATIONS) \
+                and any(mark in hay for mark in _RESOLVED_PARK_MARKERS):
+            return None
         prev = park_reason(objective)
         return prev if prev in _VISUAL_PARK_PREFIXES else None
     baseline_only = ("baseline" in hay or "base captures" in hay) \
